@@ -1,8 +1,13 @@
 #include "heat_solver.h"
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -268,18 +273,33 @@ SimulationResult solve_heat_cpu(const SimulationConfig& cfg) {
     const auto compute_start = std::chrono::steady_clock::now();
 
     for (int step = 1; step <= cfg.steps; ++step) {
-        if (cfg.boundary_type == BoundaryType::Dirichlet) {
+        const double* __restrict__ src = t_curr.data();
+        double* __restrict__ dst = t_next.data();
+
+        if (cfg.boundary_type == BoundaryType::Dirichlet && !temp_dep && !has_heat_source) {
             for (int j = 1; j < ny - 1; ++j) {
                 const std::size_t row = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx);
                 for (int i = 1; i < nx - 1; ++i) {
                     const std::size_t c = row + static_cast<std::size_t>(i);
-                    const double center = t_curr[c];
-                    const double left = t_curr[c - 1];
-                    const double right = t_curr[c + 1];
-                    const double down = t_curr[c - static_cast<std::size_t>(nx)];
-                    const double up = t_curr[c + static_cast<std::size_t>(nx)];
+                    const double center = src[c];
+                    dst[c] = center
+                           + rx * (src[c + 1] - 2.0 * center + src[c - 1])
+                           + ry * (src[c + static_cast<std::size_t>(nx)] - 2.0 * center +
+                                   src[c - static_cast<std::size_t>(nx)]);
+                }
+            }
+        } else if (cfg.boundary_type == BoundaryType::Dirichlet) {
+            for (int j = 1; j < ny - 1; ++j) {
+                const std::size_t row = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx);
+                for (int i = 1; i < nx - 1; ++i) {
+                    const std::size_t c = row + static_cast<std::size_t>(i);
+                    const double center = src[c];
+                    const double left = src[c - 1];
+                    const double right = src[c + 1];
+                    const double down = src[c - static_cast<std::size_t>(nx)];
+                    const double up = src[c + static_cast<std::size_t>(nx)];
 
-                    t_next[c] = compute_cell(center, left, right, down, up, c);
+                    dst[c] = compute_cell(center, left, right, down, up, c);
                 }
             }
         } else {
@@ -292,13 +312,13 @@ SimulationResult solve_heat_cpu(const SimulationConfig& cfg) {
                     const int i_right = (i + 1 < nx) ? (i + 1) : (nx - 1);
 
                     const std::size_t c = grid_index(i, j, nx);
-                    const double center = t_curr[c];
-                    const double left = t_curr[grid_index(i_left, j, nx)];
-                    const double right = t_curr[grid_index(i_right, j, nx)];
-                    const double down = t_curr[grid_index(i, j_down, nx)];
-                    const double up = t_curr[grid_index(i, j_up, nx)];
+                    const double center = src[c];
+                    const double left = src[grid_index(i_left, j, nx)];
+                    const double right = src[grid_index(i_right, j, nx)];
+                    const double down = src[grid_index(i, j_down, nx)];
+                    const double up = src[grid_index(i, j_up, nx)];
 
-                    t_next[c] = compute_cell(center, left, right, down, up, c);
+                    dst[c] = compute_cell(center, left, right, down, up, c);
                 }
             }
         }
@@ -313,6 +333,208 @@ SimulationResult solve_heat_cpu(const SimulationConfig& cfg) {
             export_temperature_csv(make_snapshot_path(cfg.snapshot_dir, step),
                                    cfg, t_curr, step, static_cast<double>(step) * cfg.dt,
                                    result.solver_name);
+        }
+    }
+
+    const auto compute_end = std::chrono::steady_clock::now();
+    const auto e2e_end = std::chrono::steady_clock::now();
+
+    result.compute_time_ms =
+        std::chrono::duration<double, std::milli>(compute_end - compute_start).count();
+    result.end_to_end_time_ms =
+        std::chrono::duration<double, std::milli>(e2e_end - e2e_start).count();
+    result.temperature = std::move(t_curr);
+    return result;
+}
+
+int get_openmp_max_threads() {
+#ifdef _OPENMP
+    const int max_t = omp_get_max_threads();
+    // Respect explicit OMP_NUM_THREADS whenever the user sets it.
+    if (std::getenv("OMP_NUM_THREADS") != nullptr) {
+        return max_t;
+    }
+    // For memory-bandwidth-bound 2D stencils, 1 thread per physical core avoids
+    // SMT L1/L2 cache thrashing. Parse Linux cpulist format (e.g. "0-1" or "0,6").
+    std::ifstream sib("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list");
+    if (sib.is_open()) {
+        std::string line;
+        if (std::getline(sib, line) && !line.empty()) {
+            int smt_ways = 0;
+            std::stringstream ss(line);
+            std::string token;
+            while (std::getline(ss, token, ',')) {
+                const auto dash = token.find('-');
+                if (dash != std::string::npos) {
+                    const int lo = std::atoi(token.substr(0, dash).c_str());
+                    const int hi = std::atoi(token.substr(dash + 1).c_str());
+                    smt_ways += std::max(1, hi - lo + 1);
+                } else if (!token.empty()) {
+                    ++smt_ways;
+                }
+            }
+            if (smt_ways > 1 && max_t >= smt_ways) {
+                return max_t / smt_ways;
+            }
+        }
+    }
+    return max_t;
+#else
+    return 1;
+#endif
+}
+
+SimulationResult solve_heat_cpu_omp(const SimulationConfig& cfg) {
+    std::string err;
+    if (!validate_config(cfg, err)) {
+        throw std::invalid_argument(err);
+    }
+
+    const auto e2e_start = std::chrono::steady_clock::now();
+
+    const int nx = cfg.nx;
+    const int ny = cfg.ny;
+    const std::size_t total = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+
+    std::vector<double> t_curr(total);
+    std::vector<double> t_next(total);
+    std::vector<double> heat_source(total);
+    initialize_fields(cfg, t_curr, heat_source);
+    t_next = t_curr;
+
+    bool has_heat_source = false;
+    for (double q : heat_source) {
+        if (q != 0.0) {
+            has_heat_source = true;
+            break;
+        }
+    }
+
+    const double rx = cfg.alpha * cfg.dt / (cfg.dx * cfg.dx);
+    const double ry = cfg.alpha * cfg.dt / (cfg.dy * cfg.dy);
+    const double dt_over_dx2 = cfg.dt / (cfg.dx * cfg.dx);
+    const double dt_over_dy2 = cfg.dt / (cfg.dy * cfg.dy);
+    const double dt_over_rho_cp = cfg.dt / (cfg.rho * cfg.cp);
+    const bool temp_dep = cfg.temp_dependent_alpha;
+    const double alpha_ref = cfg.alpha;
+    const double t_ref = cfg.alpha_ref_temp;
+    const double gamma = cfg.alpha_temp_exponent;
+
+    auto compute_cell = [&](double center, double left, double right, double down, double up,
+                            std::size_t c) -> double {
+        double val = 0.0;
+        if (!temp_dep) {
+            val = center
+                + rx * (right - 2.0 * center + left)
+                + ry * (up - 2.0 * center + down);
+        } else {
+            const double a_c = eval_alpha_cpu(center, alpha_ref, t_ref, gamma);
+            const double a_e = 0.5 * (a_c + eval_alpha_cpu(right, alpha_ref, t_ref, gamma));
+            const double a_w = 0.5 * (a_c + eval_alpha_cpu(left, alpha_ref, t_ref, gamma));
+            const double a_n = 0.5 * (a_c + eval_alpha_cpu(up, alpha_ref, t_ref, gamma));
+            const double a_s = 0.5 * (a_c + eval_alpha_cpu(down, alpha_ref, t_ref, gamma));
+            val = center
+                + dt_over_dx2 * (a_e * (right - center) - a_w * (center - left))
+                + dt_over_dy2 * (a_n * (up - center) - a_s * (center - down));
+        }
+        if (has_heat_source) {
+            val += dt_over_rho_cp * heat_source[c];
+        }
+        return val;
+    };
+
+    SimulationResult result;
+    result.solver_name = "cpu-omp";
+
+    if (cfg.stats_interval > 0) {
+        result.history.push_back(compute_field_stats(t_curr, 0, 0.0));
+    }
+    if (cfg.snapshot_interval > 0) {
+        export_temperature_csv(make_snapshot_path(cfg.snapshot_dir, 0),
+                               cfg, t_curr, 0, 0.0, result.solver_name);
+    }
+
+    const auto compute_start = std::chrono::steady_clock::now();
+
+    const int num_threads = get_openmp_max_threads();
+
+    // Keep one persistent OpenMP parallel region across all steps to avoid
+    // repeated thread fork/join overhead and preserve per-thread cache locality.
+#ifdef _OPENMP
+#pragma omp parallel num_threads(num_threads)
+#endif
+    {
+        for (int step = 1; step <= cfg.steps; ++step) {
+            const double* __restrict__ src = t_curr.data();
+            double* __restrict__ dst = t_next.data();
+
+            if (cfg.boundary_type == BoundaryType::Dirichlet && !temp_dep && !has_heat_source) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int j = 1; j < ny - 1; ++j) {
+                    const std::size_t row = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx);
+                    for (int i = 1; i < nx - 1; ++i) {
+                        const std::size_t c = row + static_cast<std::size_t>(i);
+                        const double center = src[c];
+                        dst[c] = center
+                               + rx * (src[c + 1] - 2.0 * center + src[c - 1])
+                               + ry * (src[c + static_cast<std::size_t>(nx)] - 2.0 * center +
+                                       src[c - static_cast<std::size_t>(nx)]);
+                    }
+                }
+            } else if (cfg.boundary_type == BoundaryType::Dirichlet) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int j = 1; j < ny - 1; ++j) {
+                    const std::size_t row = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx);
+                    for (int i = 1; i < nx - 1; ++i) {
+                        const std::size_t c = row + static_cast<std::size_t>(i);
+                        const double center = src[c];
+                        const double left = src[c - 1];
+                        const double right = src[c + 1];
+                        const double down = src[c - static_cast<std::size_t>(nx)];
+                        const double up = src[c + static_cast<std::size_t>(nx)];
+                        dst[c] = compute_cell(center, left, right, down, up, c);
+                    }
+                }
+            } else {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int j = 0; j < ny; ++j) {
+                    const int j_down = (j > 0) ? (j - 1) : 0;
+                    const int j_up = (j + 1 < ny) ? (j + 1) : (ny - 1);
+                    for (int i = 0; i < nx; ++i) {
+                        const int i_left = (i > 0) ? (i - 1) : 0;
+                        const int i_right = (i + 1 < nx) ? (i + 1) : (nx - 1);
+                        const std::size_t c = grid_index(i, j, nx);
+                        const double center = src[c];
+                        const double left = src[grid_index(i_left, j, nx)];
+                        const double right = src[grid_index(i_right, j, nx)];
+                        const double down = src[grid_index(i, j_down, nx)];
+                        const double up = src[grid_index(i, j_up, nx)];
+                        dst[c] = compute_cell(center, left, right, down, up, c);
+                    }
+                }
+            }
+
+#ifdef _OPENMP
+#pragma omp single
+#endif
+            {
+                t_curr.swap(t_next);
+                if (cfg.stats_interval > 0 && (step % cfg.stats_interval == 0 || step == cfg.steps)) {
+                    result.history.push_back(
+                        compute_field_stats(t_curr, step, static_cast<double>(step) * cfg.dt));
+                }
+                if (cfg.snapshot_interval > 0 && (step % cfg.snapshot_interval == 0 || step == cfg.steps)) {
+                    export_temperature_csv(make_snapshot_path(cfg.snapshot_dir, step),
+                                           cfg, t_curr, step, static_cast<double>(step) * cfg.dt,
+                                           result.solver_name);
+                }
+            }
         }
     }
 

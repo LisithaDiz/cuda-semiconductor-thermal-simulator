@@ -321,6 +321,32 @@ void test_temp_dependent_silicon_cpu() {
     }
 }
 
+void test_openmp_cpu_agreement() {
+    std::cout << "  (OpenMP max threads available: " << thermal::get_openmp_max_threads() << ")\n";
+    double worst_diff = 0.0;
+
+    for (auto bc : {thermal::BoundaryType::Dirichlet, thermal::BoundaryType::Neumann}) {
+        for (bool temp_dep : {false, true}) {
+            auto cfg = make_base_config(65, 53, 150);
+            cfg.boundary_type = bc;
+            cfg.hotspot_temp = 480.0;
+            cfg.heat_source = 1.5e9;
+            cfg.temp_dependent_alpha = temp_dep;
+
+            const auto r_cpu = thermal::solve_heat_cpu(cfg);
+            const auto r_omp = thermal::solve_heat_cpu_omp(cfg);
+
+            for (std::size_t i = 0; i < r_cpu.temperature.size(); ++i) {
+                worst_diff = std::max(worst_diff, std::abs(r_cpu.temperature[i] - r_omp.temperature[i]));
+            }
+        }
+    }
+
+    check(worst_diff < 1e-12,
+          "OpenMP CPU (cpu-omp): Matches 1-thread CPU across Dirichlet/Neumann & constant/alpha(T)",
+          "worst_diff=" + std::to_string(worst_diff));
+}
+
 } // namespace
 
 int main() {
@@ -334,6 +360,7 @@ int main() {
     test_neumann_energy_conservation();
     test_uniform_heat_source_analytical();
     test_temp_dependent_silicon_cpu();
+    test_openmp_cpu_agreement();
 
     std::cout << "\nCPU test suite summary: "
               << (g_failures == 0 ? "ALL PASSED" : "FAILURES DETECTED")

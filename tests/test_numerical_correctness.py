@@ -42,9 +42,11 @@ def main() -> int:
         stats_csv = os.path.join(tmp, "stats.csv")
         snap_dir = os.path.join(tmp, "snaps")
 
-        # 1. Run CPU, CUDA, and CUDA-Shared CLI simulations with identical inputs
+        # 1. Run CPU, CPU-OMP, CUDA, and CUDA-Shared CLI simulations with identical inputs
         common = ["--nx", "96", "--ny", "80", "--steps", "200", "--stats-interval", "50"]
+        omp_csv = os.path.join(tmp, "omp.csv")
         run_cmd([THERMAL_SIM, "--solver", "cpu", *common, "--output", cpu_csv, "--stats-output", stats_csv])
+        run_cmd([THERMAL_SIM, "--solver", "cpu-omp", *common, "--output", omp_csv])
         run_cmd([THERMAL_SIM, "--solver", "cuda", *common, "--output", cuda_csv])
         run_cmd([
             THERMAL_SIM, "--solver", "cuda-shared", *common,
@@ -53,15 +55,21 @@ def main() -> int:
         ])
 
         g_cpu = load_csv_grid(cpu_csv)
+        g_omp = load_csv_grid(omp_csv)
         g_cuda = load_csv_grid(cuda_csv)
         g_shared = load_csv_grid(shared_csv)
 
         assert g_cpu.shape == (80, 96), f"Unexpected CSV shape: {g_cpu.shape}"
+        diff_omp = float(np.max(np.abs(g_cpu - g_omp)))
         diff_cuda = float(np.max(np.abs(g_cpu - g_cuda)))
         diff_shared = float(np.max(np.abs(g_cpu - g_shared)))
+        assert diff_omp < 1e-9, f"CPU vs CPU-OMP CSV diff too large: {diff_omp}"
         assert diff_cuda < 1e-9, f"CPU vs CUDA CSV diff too large: {diff_cuda}"
         assert diff_shared < 1e-9, f"CPU vs CUDA-shared CSV diff too large: {diff_shared}"
-        print(f"[PASS] CLI CSV agreement: max|CPU-CUDA|={diff_cuda:.3e} K, max|CPU-Shared|={diff_shared:.3e} K")
+        print(
+            f"[PASS] CLI CSV agreement: max|CPU-OMP|={diff_omp:.3e} K, "
+            f"max|CPU-CUDA|={diff_cuda:.3e} K, max|CPU-Shared|={diff_shared:.3e} K"
+        )
 
         # 1b. Verify nonlinear temperature-dependent silicon alpha(T) CLI agreement & sharper hotspot
         nl_cpu_csv = os.path.join(tmp, "nl_cpu.csv")

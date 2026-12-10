@@ -10,7 +10,7 @@ A beginner-friendly, scientifically validated **2D transient heat diffusion simu
 
 The simulator computes how a localized thermal hotspot diffuses across a 2D silicon-like domain over time, comparing three numerical implementations:
 
-1. **CPU Reference Solver (`cpu`)**: Double-precision (`double`) sequential C++ finite-difference solver used as the numerical ground truth.
+1. **CPU Reference Solvers (`cpu`, `cpu-omp`)**: Double-precision (`double`) single-threaded reference and multi-threaded **OpenMP** CPU baseline (auto-detects physical CPU cores to avoid SMT cache thrashing; honors `OMP_NUM_THREADS`).
 2. **Basic CUDA Solver (`cuda`)**: Double-precision (`double`) 2D GPU kernel where each CUDA thread updates one grid cell directly from global memory.
 3. **Shared-Memory Tiled CUDA Solver (`cuda-shared`)**: Double-precision (`double`) optimized GPU kernel using per-block `__shared__` memory tiles with a 1-cell halo and `__syncthreads()` barrier synchronization.
 4. **FP32 Extension Solvers (`cuda-fp32`, `cuda-shared-fp32`)**: Clearly separated single-precision (`float`) kernels demonstrating Turing FP32 vs. FP64 hardware throughput trade-offs.
@@ -85,9 +85,10 @@ cmake --build build -j"$(nproc)"
 
 ## 6. Running Simulations
 
-### CPU Reference Simulation
+### CPU Reference & Multi-Threaded OpenMP Simulations
 ```bash
 ./build/thermal_sim --solver cpu --nx 256 --ny 256 --steps 1000 --output results/cpu_256.csv
+./build/thermal_sim --solver cpu-omp --nx 512 --ny 512 --steps 1000 --output results/cpu_omp_512.csv
 ```
 
 ### CUDA Basic & Shared-Memory Simulations
@@ -133,16 +134,17 @@ Run the automated benchmark across `128x128`, `256x256`, `512x512`, and `1024x10
 .venv/bin/python python/plot_benchmark.py --input results/benchmark_results.csv --output-dir results
 ```
 
-### Measured Benchmark Highlights (GTX 1650 vs. AMD Ryzen 5 4600H, FP64, 1000 Steps)
+### Measured Benchmark Highlights (GTX 1650 vs. AMD Ryzen 5 4600H 1T & 6-Core OpenMP, FP64, 1000 Steps)
 
-| Grid | CPU Kernel (ms) | CUDA Basic Kernel (ms) | CUDA Shared Kernel (ms) | Best FP64 Kernel Speedup | Best FP64 E2E Speedup | Max Diff vs CPU |
-|---|---:|---:|---:|---:|---:|---:|
-| `128x128` | 13.037 | 6.148 | 6.695 | 2.12x (`cuda`) | 2.00x | `0.00e+00 K` |
-| `256x256` | 55.657 | 18.595 | 19.311 | 2.99x (`cuda`) | 2.85x | `0.00e+00 K` |
-| `512x512` | 287.036 | 52.313 | 53.198 | 5.49x (`cuda`) | 5.13x | `0.00e+00 K` |
-| `1024x1024` | 1490.901 | 220.593 | 203.343 | **7.33x** (`cuda-shared`) | **6.83x** | `2.27e-13 K` |
+| Grid | CPU 1T (ms) | CPU OpenMP 6C (ms) | CUDA Basic (ms) | CUDA Shared (ms) | Best GPU vs 1T | Best GPU vs 6C OMP | Max Diff vs CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `128x128` | 12.884 | **5.069** | 6.161 | 6.675 | 2.09x | 0.82x *(CPU L2 wins)* | `0.00e+00 K` |
+| `256x256` | 55.365 | **13.981** | 18.751 | 19.467 | 2.95x | 0.75x *(CPU L3 wins)* | `0.00e+00 K` |
+| `512x512` | 277.473 | **51.520** | 52.144 | 53.142 | 5.32x | 0.99x *(tie)* | `0.00e+00 K` |
+| `1024x1024` | 1569.030 | 1242.713 | 210.978 | **203.323** | **7.72x** | **6.11x** *(DRAM wall)* | `2.27e-13 K` |
 
-In the separate FP32 extension (`cuda-fp32`), `1024x1024` reaches **60.857 ms** (`24.50x` vs. FP64 CPU, `17.23 GCells/s`, max error `3.19e-03 K`) because the GTX 1650 has 32x higher FP32 hardware throughput than FP64. Full details and analysis are in [docs/PERFORMANCE_ANALYSIS.md](docs/PERFORMANCE_ANALYSIS.md).
+- Up to `512x512` (`4 MiB`), the 6-core OpenMP CPU fits in L2/L3 cache and matches or beats FP64 GPU; at `1024x1024` (`16 MiB`, exceeding CPU L3), the GTX 1650 pulls ahead by **6.11x over all 6 CPU cores** (`7.72x` over 1T CPU).
+- In the separate FP32 extension (`cuda-fp32`), `1024x1024` reaches **62.323 ms** (**19.94x over 6-core OpenMP CPU**, **25.18x over 1T CPU**, max error `3.19e-03 K`). Full details and SMT analysis are in [docs/PERFORMANCE_ANALYSIS.md](docs/PERFORMANCE_ANALYSIS.md).
 
 | FP64 GPU Speedup vs. CPU | FP64 Reference vs. FP32 Extension |
 |---|---|
@@ -200,7 +202,7 @@ Or run the complete build + test + simulation + visualization + benchmark pipeli
 
 ### Nonlinear Silicon $\alpha(T)$ Comparison (256x256, 500 K Hotspot, 1000 Steps)
 
-Because real silicon's thermal conductivity decreases as temperature rises ($\alpha(T) = \alpha_{\text{ref}}(T_{\text{ref}}/T)^{1.3}$), heat escapes hot regions more slowly, retaining a **+24.1 K hotter, sharper core peak** (`411.10 K` vs. `387.01 K`) while conserving total thermal energy identically across CPU, CUDA, and shared-memory CUDA (where shared-memory `alpha_tile` caching delivers **12.1x speedup over CPU** and **1.6x over basic CUDA**).
+Because real silicon's thermal conductivity decreases as temperature rises ($\alpha(T) = \alpha_{\text{ref}}(T_{\text{ref}}/T)^{1.3}$), heat escapes hot regions more slowly, retaining a **+24.1 K hotter, sharper core peak** (`411.10 K` vs. `387.01 K`) while conserving total thermal energy identically across CPU, OpenMP CPU, CUDA, and shared-memory CUDA (where shared-memory `alpha_tile` caching delivers **12.1x speedup over 1T CPU**, **2.73x over 6-core OpenMP CPU**, and **1.6x over basic CUDA**).
 
 ![Constant alpha vs Temperature-Dependent Silicon alpha(T)](docs/images/temp_dependent_comparison.png)
 
@@ -210,7 +212,7 @@ Because real silicon's thermal conductivity decreases as temperature rises ($\al
 
 - Simplified 2D single-material continuum model (supports constant $\alpha$ and optional nonlinear silicon $\alpha(T)$, with constant $\rho c_p$).
 - Explicit FTCS time integration requires small time steps ($\Delta t \propto \Delta x^2$) to satisfy $r_x + r_y \le 0.5$.
-- CPU solver is single-threaded (intentional clean reference baseline).
+- CPU baselines include both single-threaded (`cpu`) and multi-threaded OpenMP (`cpu-omp`, 6 physical cores by default).
 - Single-GPU execution without multi-GPU domain decomposition.
 
 

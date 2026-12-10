@@ -102,11 +102,12 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
 
     std::cout << "=== CUDA Semiconductor Thermal Simulator Benchmark Suite ===\n";
     print_gpu_device_info();
-    std::cout << "Steps per run: " << base_cfg.steps
+    std::cout << "CPU OpenMP Threads: " << get_openmp_max_threads()
+              << " | Steps per run: " << base_cfg.steps
               << " | Averaged over: " << repeats << " runs\n"
-              << "Warming up GPU...\n";
+              << "Warming up OpenMP thread pool and GPU...\n";
 
-    // GPU warmup (excluded from timed measurements)
+    // OpenMP + GPU warmup (excluded from timed measurements)
     {
         SimulationConfig warm = base_cfg;
         warm.nx = 128;
@@ -114,6 +115,7 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
         warm.steps = 20;
         warm.stats_interval = 0;
         warm.snapshot_interval = 0;
+        (void)solve_heat_cpu_omp(warm);
         (void)solve_heat_cuda(warm);
         (void)solve_heat_cuda_shared(warm);
         (void)solve_heat_cuda_fp32(warm);
@@ -130,14 +132,15 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
               << std::right
               << std::setw(11) << "Kernel(ms)"
               << std::setw(11) << "E2E(ms)"
-              << std::setw(10) << "H2D(ms)"
-              << std::setw(10) << "D2H(ms)"
-              << std::setw(11) << "Spd(Kern)"
+              << std::setw(9) << "H2D(ms)"
+              << std::setw(9) << "D2H(ms)"
+              << std::setw(10) << "Spd/1T"
+              << std::setw(10) << "Spd/OMP"
               << std::setw(10) << "Spd(E2E)"
-              << std::setw(11) << "GCells/s"
-              << std::setw(13) << "MaxErr(K)"
+              << std::setw(10) << "GCells/s"
+              << std::setw(12) << "MaxErr(K)"
               << "\n"
-              << std::string(121, '-') << "\n";
+              << std::string(126, '-') << "\n";
 
     for (int n : grid_sizes) {
         SimulationConfig cfg = base_cfg;
@@ -182,7 +185,16 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
             (static_cast<double>(n) * n * cfg.steps) / (cpu_kern_avg * 1.0e6);
         cpu_entry.max_abs_err_vs_cpu = 0.0;
         cpu_entry.rmse_vs_cpu = 0.0;
+        // Measure multi-threaded OpenMP CPU baseline next
+        BenchmarkEntry omp_entry = measure_solver(
+            cfg, SolverType::CPU_OMP, "fp64", cpu_res.temperature, cpu_kern_avg, cpu_e2e_avg, repeats);
+        const double omp_kern_avg = omp_entry.kernel_ms;
+
+        cpu_entry.speedup_kernel_vs_omp = (cpu_kern_avg > 0.0) ? (omp_kern_avg / cpu_kern_avg) : 0.0;
+        omp_entry.speedup_kernel_vs_omp = 1.0;
+
         results.push_back(cpu_entry);
+        results.push_back(omp_entry);
 
         const std::vector<std::pair<SolverType, std::string>> gpu_solvers = {
             {SolverType::CUDA, "fp64"},
@@ -191,10 +203,11 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
             {SolverType::CUDA_SHARED_FP32, "fp32"},
         };
 
-        std::vector<BenchmarkEntry> grid_entries = {cpu_entry};
+        std::vector<BenchmarkEntry> grid_entries = {cpu_entry, omp_entry};
         for (const auto& [stype, prec] : gpu_solvers) {
             BenchmarkEntry e = measure_solver(
                 cfg, stype, prec, cpu_res.temperature, cpu_kern_avg, cpu_e2e_avg, repeats);
+            e.speedup_kernel_vs_omp = (e.kernel_ms > 0.0) ? (omp_kern_avg / e.kernel_ms) : 0.0;
             results.push_back(e);
             grid_entries.push_back(e);
         }
@@ -207,15 +220,16 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
                       << std::right << std::fixed
                       << std::setw(11) << std::setprecision(3) << e.kernel_ms
                       << std::setw(11) << std::setprecision(3) << e.end_to_end_ms
-                      << std::setw(10) << std::setprecision(3) << e.h2d_ms
-                      << std::setw(10) << std::setprecision(3) << e.d2h_ms
-                      << std::setw(10) << std::setprecision(2) << e.speedup_kernel_vs_cpu << "x"
+                      << std::setw(9) << std::setprecision(3) << e.h2d_ms
+                      << std::setw(9) << std::setprecision(3) << e.d2h_ms
+                      << std::setw(9) << std::setprecision(2) << e.speedup_kernel_vs_cpu << "x"
+                      << std::setw(9) << std::setprecision(2) << e.speedup_kernel_vs_omp << "x"
                       << std::setw(9) << std::setprecision(2) << e.speedup_e2e_vs_cpu << "x"
-                      << std::setw(11) << std::setprecision(3) << e.gcells_per_sec_kernel
-                      << std::setw(13) << std::scientific << std::setprecision(2) << e.max_abs_err_vs_cpu
+                      << std::setw(10) << std::setprecision(3) << e.gcells_per_sec_kernel
+                      << std::setw(12) << std::scientific << std::setprecision(2) << e.max_abs_err_vs_cpu
                       << "\n";
         }
-        std::cout << std::string(121, '-') << "\n";
+        std::cout << std::string(126, '-') << "\n";
     }
 
     // Save main benchmark CSV
@@ -232,10 +246,11 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
         << gpu.sm_count << " SMs)\n"
         << "# CUDA Driver API: " << (gpu.driver_version / 1000) << "." << ((gpu.driver_version % 100) / 10)
         << " | Runtime API: " << (gpu.runtime_version / 1000) << "." << ((gpu.runtime_version % 100) / 10) << "\n"
+        << "# CPU OpenMP Threads: " << get_openmp_max_threads() << "\n"
         << "# Repeats per entry: " << repeats << "\n"
         << "# Timing: kernel_ms = CUDA events (GPU) / compute loop (CPU); end_to_end_ms = full solver incl. alloc+H2D+D2H\n"
         << "grid_size,nx,ny,steps,solver,precision,kernel_ms,end_to_end_ms,h2d_ms,d2h_ms,"
-        << "speedup_kernel_vs_cpu,speedup_e2e_vs_cpu,gcells_per_sec_kernel,max_abs_err_vs_cpu,rmse_vs_cpu\n";
+        << "speedup_kernel_vs_cpu,speedup_e2e_vs_cpu,speedup_kernel_vs_omp,gcells_per_sec_kernel,max_abs_err_vs_cpu,rmse_vs_cpu\n";
 
     for (const auto& e : results) {
         ofs << e.nx << "x" << e.ny << ','
@@ -251,6 +266,7 @@ std::vector<BenchmarkEntry> run_benchmark_suite(const SimulationConfig& base_cfg
             << e.d2h_ms << ','
             << e.speedup_kernel_vs_cpu << ','
             << e.speedup_e2e_vs_cpu << ','
+            << e.speedup_kernel_vs_omp << ','
             << e.gcells_per_sec_kernel << ','
             << std::scientific << std::setprecision(6)
             << e.max_abs_err_vs_cpu << ','

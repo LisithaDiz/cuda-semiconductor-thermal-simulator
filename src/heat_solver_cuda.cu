@@ -391,6 +391,8 @@ SimulationResult run_simulation(const SimulationConfig& cfg) {
     switch (cfg.solver) {
         case SolverType::CPU:
             return solve_heat_cpu(cfg);
+        case SolverType::CPU_OMP:
+            return solve_heat_cpu_omp(cfg);
         case SolverType::CUDA:
             return solve_heat_cuda(cfg);
         case SolverType::CUDA_SHARED:

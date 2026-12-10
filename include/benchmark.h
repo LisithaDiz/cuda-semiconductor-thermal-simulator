@@ -22,6 +22,7 @@ struct BenchmarkEntry {
     double d2h_ms = 0.0;
     double speedup_kernel_vs_cpu = 0.0;
     double speedup_e2e_vs_cpu = 0.0;
+    double speedup_kernel_vs_omp = 0.0;
     double gcells_per_sec_kernel = 0.0;
     double max_abs_err_vs_cpu = 0.0;
     double rmse_vs_cpu = 0.0;

@@ -98,9 +98,19 @@ void export_stats_csv(const std::string& filepath,
                       const std::vector<StepStats>& history);
 
 /**
- * @brief Run the double-precision CPU reference solver.
+ * @brief Run the single-threaded double-precision CPU reference solver.
  */
 SimulationResult solve_heat_cpu(const SimulationConfig& cfg);
+
+/**
+ * @brief Run the multi-threaded OpenMP double-precision CPU solver.
+ */
+SimulationResult solve_heat_cpu_omp(const SimulationConfig& cfg);
+
+/**
+ * @brief Return the number of OpenMP threads available (1 if built without OpenMP).
+ */
+int get_openmp_max_threads();
 
 /**
  * @brief Run the double-precision basic global-memory CUDA solver.

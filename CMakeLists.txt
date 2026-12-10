@@ -25,6 +25,8 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+find_package(OpenMP COMPONENTS CXX)
+
 add_library(thermal_core STATIC
     src/simulation_config.cpp
     src/heat_solver_cpu.cpp
@@ -37,6 +39,16 @@ target_compile_options(thermal_core PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>
 )
+if(OpenMP_CXX_FOUND)
+    message(STATUS "OpenMP CXX found: enabling multi-threaded cpu-omp solver")
+    target_compile_definitions(thermal_core PUBLIC THERMAL_HAS_OPENMP=1)
+    target_compile_options(thermal_core PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:${OpenMP_CXX_FLAGS}>
+    )
+    target_link_libraries(thermal_core PUBLIC ${OpenMP_CXX_LIBRARIES})
+else()
+    message(WARNING "OpenMP CXX not found: cpu-omp solver will fall back to single-threaded execution")
+endif()
 
 add_executable(thermal_sim src/main.cpp)
 target_link_libraries(thermal_sim PRIVATE thermal_core)

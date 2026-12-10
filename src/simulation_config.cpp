@@ -267,6 +267,7 @@ bool as_bool(const JsonValue& v, const std::string& key) {
 std::string solver_to_string(SolverType solver) {
     switch (solver) {
         case SolverType::CPU: return "cpu";
+        case SolverType::CPU_OMP: return "cpu-omp";
         case SolverType::CUDA: return "cuda";
         case SolverType::CUDA_SHARED: return "cuda-shared";
         case SolverType::CUDA_FP32: return "cuda-fp32";
@@ -279,6 +280,10 @@ bool parse_solver_type(const std::string& text, SolverType& out_solver) {
     const std::string s = to_lower(text);
     if (s == "cpu") {
         out_solver = SolverType::CPU;
+        return true;
+    }
+    if (s == "cpu-omp" || s == "openmp") {
+        out_solver = SolverType::CPU_OMP;
         return true;
     }
     if (s == "cuda") {
@@ -507,7 +512,7 @@ bool parse_cli_args(int argc,
         } else if (arg == "--solver") {
             if (!require_value(i, arg, val)) return false;
             if (!parse_solver_type(val, cfg.solver)) {
-                error_msg = "Invalid solver '" + val + "'. Expected one of: cpu, cuda, cuda-shared, cuda-fp32, cuda-shared-fp32";
+                error_msg = "Invalid solver '" + val + "'. Expected one of: cpu, cpu-omp, cuda, cuda-shared, cuda-fp32, cuda-shared-fp32";
                 return false;
             }
         } else if (arg == "--nx") {
@@ -801,7 +806,7 @@ void print_usage(const char* program_name) {
         << "CUDA Semiconductor Thermal Simulator (2D Transient Heat Diffusion)\n"
         << "Usage: " << program_name << " [options]\n\n"
         << "Modes:\n"
-        << "  --solver <name>           Solver backend: cpu | cuda | cuda-shared | cuda-fp32 | cuda-shared-fp32 (default: cpu)\n"
+        << "  --solver <name>           Solver backend: cpu | cpu-omp | cuda | cuda-shared | cuda-fp32 | cuda-shared-fp32 (default: cpu)\n"
         << "  --benchmark               Run CPU vs CUDA vs Shared-Memory benchmark suite (128..1024)\n"
         << "  --device-info             Print CUDA GPU device properties and exit\n"
         << "  --config <path>           Load base settings from a JSON file\n"

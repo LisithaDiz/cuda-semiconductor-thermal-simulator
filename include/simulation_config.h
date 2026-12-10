@@ -10,6 +10,7 @@ namespace thermal {
  */
 enum class SolverType {
     CPU,
+    CPU_OMP,
     CUDA,
     CUDA_SHARED,
     CUDA_FP32,

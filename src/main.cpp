@@ -49,7 +49,11 @@ int main(int argc, char** argv) {
         const double ry = cfg.alpha * cfg.dt / (cfg.dy * cfg.dy);
 
         std::cout << "Running 2D Semiconductor Heat Diffusion Simulation\n"
-                  << "  Solver   : " << thermal::solver_to_string(cfg.solver) << "\n"
+                  << "  Solver   : " << thermal::solver_to_string(cfg.solver)
+                  << (cfg.solver == thermal::SolverType::CPU_OMP
+                          ? (" (" + std::to_string(thermal::get_openmp_max_threads()) + " OpenMP threads)")
+                          : "")
+                  << "\n"
                   << "  Grid     : " << cfg.nx << " x " << cfg.ny << " ("
                   << (static_cast<std::size_t>(cfg.nx) * cfg.ny) << " cells)\n"
                   << "  Steps    : " << cfg.steps

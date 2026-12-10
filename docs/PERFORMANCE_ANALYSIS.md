@@ -6,7 +6,7 @@ This document explains how benchmarks were measured on the target workstation an
 
 ## 1. Hardware & Software Test Environment
 
-- **CPU**: AMD Ryzen 5 4600H (6 cores / 12 threads, single-threaded `-O3` C++ reference solver)
+- **CPU**: AMD Ryzen 5 4600H (6 physical cores / 12 SMT threads; benchmarked both single-threaded `cpu` and multi-threaded OpenMP `cpu-omp` with 6 physical-core threads by default, `-O3`)
 - **GPU**: NVIDIA GeForce GTX 1650 Mobile / Max-Q (Turing TU117M, `sm_75`, 14 SMs, 3715.69 MiB usable VRAM, 48 KiB shared memory/block, 1 MiB L2 cache)
 - **CUDA Driver / Toolkit**: NVIDIA Driver 595.112.07 (Driver API 13.2), CUDA Toolkit 13.1 (`nvcc V13.1.115`)
 - **Compiler**: `g++ 15.2.0` (`-O3`, C++17), `nvcc -arch=sm_75`
@@ -40,53 +40,58 @@ $$\text{Throughput (GCells/s)} = \frac{N_x \times N_y \times \text{steps}}{\text
 
 ## 3. Measured Benchmark Results (1000 Steps, Averaged Over 3 Runs)
 
-### A. Primary FP64 Solvers (`double`)
+### A. Primary FP64 Solvers (`double`) — Single-Thread CPU vs. 6-Core OpenMP CPU vs. GTX 1650
 
-| Grid Size | Solver | Kernel (ms) | End-to-End (ms) | H2D (ms) | D2H (ms) | Speedup (Kernel) | Speedup (E2E) | Throughput (GCells/s) | Max Error vs CPU (K) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `128x128` | `cpu` | 13.037 | 13.120 | 0.000 | 0.000 | 1.00x | 1.00x | 1.257 | 0.00e+00 |
-| `128x128` | `cuda` | 6.148 | 6.565 | 0.050 | 0.050 | 2.12x | 2.00x | 2.665 | 0.00e+00 |
-| `128x128` | `cuda-shared` | 6.695 | 7.023 | 0.043 | 0.048 | 1.95x | 1.87x | 2.447 | 0.00e+00 |
-| `256x256` | `cpu` | 55.657 | 56.211 | 0.000 | 0.000 | 1.00x | 1.00x | 1.178 | 0.00e+00 |
-| `256x256` | `cuda` | 18.595 | 19.692 | 0.156 | 0.169 | 2.99x | 2.85x | 3.524 | 0.00e+00 |
-| `256x256` | `cuda-shared` | 19.311 | 20.273 | 0.150 | 0.158 | 2.88x | 2.77x | 3.394 | 0.00e+00 |
-| `512x512` | `cpu` | 287.036 | 291.194 | 0.000 | 0.000 | 1.00x | 1.00x | 0.913 | 0.00e+00 |
-| `512x512` | `cuda` | 52.313 | 56.738 | 0.485 | 0.454 | 5.49x | 5.13x | 5.011 | 0.00e+00 |
-| `512x512` | `cuda-shared` | 53.198 | 58.036 | 0.492 | 0.463 | 5.40x | 5.02x | 4.928 | 0.00e+00 |
-| `1024x1024` | `cpu` | 1490.901 | 1510.473 | 0.000 | 0.000 | 1.00x | 1.00x | 0.703 | 0.00e+00 |
-| `1024x1024` | `cuda` | 220.593 | 237.017 | 1.531 | 1.378 | 6.76x | 6.37x | 4.753 | 2.27e-13 |
-| `1024x1024` | `cuda-shared` | 203.343 | 221.248 | 1.558 | 1.374 | **7.33x** | **6.83x** | **5.157** | 2.27e-13 |
+| Grid Size | Solver | Kernel (ms) | End-to-End (ms) | H2D (ms) | D2H (ms) | Spd vs 1T CPU | Spd vs 6C OMP | Spd (E2E) | Throughput (GCells/s) | Max Error vs CPU (K) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `128x128` | `cpu` (1T) | 12.884 | 12.972 | 0.000 | 0.000 | 1.00x | 0.39x | 1.00x | 1.272 | 0.00e+00 |
+| `128x128` | `cpu-omp` (6C) | **5.069** | **5.159** | 0.000 | 0.000 | 2.54x | 1.00x | 2.51x | 3.232 | 0.00e+00 |
+| `128x128` | `cuda` | 6.161 | 6.542 | 0.049 | 0.049 | 2.09x | 0.82x | 1.98x | 2.659 | 0.00e+00 |
+| `128x128` | `cuda-shared` | 6.675 | 6.954 | 0.039 | 0.045 | 1.93x | 0.76x | 1.87x | 2.454 | 0.00e+00 |
+| `256x256` | `cpu` (1T) | 55.365 | 55.903 | 0.000 | 0.000 | 1.00x | 0.25x | 1.00x | 1.184 | 0.00e+00 |
+| `256x256` | `cpu-omp` (6C) | **13.981** | **14.317** | 0.000 | 0.000 | 3.96x | 1.00x | 3.90x | 4.687 | 0.00e+00 |
+| `256x256` | `cuda` | 18.751 | 19.642 | 0.130 | 0.157 | 2.95x | 0.75x | 2.85x | 3.495 | 0.00e+00 |
+| `256x256` | `cuda-shared` | 19.467 | 20.259 | 0.132 | 0.157 | 2.84x | 0.72x | 2.76x | 3.367 | 0.00e+00 |
+| `512x512` | `cpu` (1T) | 277.473 | 281.573 | 0.000 | 0.000 | 1.00x | 0.19x | 1.00x | 0.945 | 0.00e+00 |
+| `512x512` | `cpu-omp` (6C) | **51.520** | **55.859** | 0.000 | 0.000 | 5.39x | 1.00x | 5.04x | 5.088 | 0.00e+00 |
+| `512x512` | `cuda` | 52.144 | 57.064 | 0.469 | 0.468 | 5.32x | 0.99x | 4.93x | 5.027 | 0.00e+00 |
+| `512x512` | `cuda-shared` | 53.142 | 57.912 | 0.486 | 0.451 | 5.22x | 0.97x | 4.86x | 4.933 | 0.00e+00 |
+| `1024x1024` | `cpu` (1T) | 1569.030 | 1588.541 | 0.000 | 0.000 | 1.00x | 0.79x | 1.00x | 0.668 | 0.00e+00 |
+| `1024x1024` | `cpu-omp` (6C) | 1242.713 | 1259.639 | 0.000 | 0.000 | 1.26x | 1.00x | 1.26x | 0.844 | 0.00e+00 |
+| `1024x1024` | `cuda` | 210.978 | 226.498 | 1.530 | 1.418 | 7.44x | 5.89x | 7.01x | 4.970 | 2.27e-13 |
+| `1024x1024` | `cuda-shared` | **203.323** | **220.515** | 1.539 | 1.420 | **7.72x** | **6.11x** | **7.20x** | **5.157** | 2.27e-13 |
 
 ### B. Single-Precision Extension (`float`, Clearly Distinguished From FP64 Reference)
 
-| Grid Size | Solver | Kernel (ms) | End-to-End (ms) | Speedup (Kernel vs FP64 CPU) | Throughput (GCells/s) | Max Error vs FP64 CPU (K) |
-|---|---|---:|---:|---:|---:|---:|
-| `128x128` | `cuda-fp32` | 2.656 | 2.894 | 4.91x | 6.168 | 6.30e-04 |
-| `128x128` | `cuda-shared-fp32` | 3.419 | 3.656 | 3.81x | 4.792 | 6.30e-04 |
-| `256x256` | `cuda-fp32` | 4.687 | 5.334 | 11.88x | 13.984 | 1.15e-03 |
-| `256x256` | `cuda-shared-fp32` | 6.483 | 7.059 | 8.59x | 10.109 | 1.15e-03 |
-| `512x512` | `cuda-fp32` | 16.949 | 20.741 | 16.94x | 15.466 | 1.17e-03 |
-| `512x512` | `cuda-shared-fp32` | 25.753 | 29.469 | 11.15x | 10.179 | 1.17e-03 |
-| `1024x1024` | `cuda-fp32` | 60.857 | 74.134 | **24.50x** | **17.230** | 3.19e-03 |
-| `1024x1024` | `cuda-shared-fp32` | 96.317 | 109.589 | 15.48x | 10.887 | 3.19e-03 |
+| Grid Size | Solver | Kernel (ms) | End-to-End (ms) | Spd vs 1T CPU | Spd vs 6C OMP | Throughput (GCells/s) | Max Error vs FP64 CPU (K) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `128x128` | `cuda-fp32` | 2.645 | 2.870 | 4.87x | 1.92x | 6.194 | 6.30e-04 |
+| `128x128` | `cuda-shared-fp32` | 3.423 | 3.651 | 3.76x | 1.48x | 4.787 | 6.30e-04 |
+| `256x256` | `cuda-fp32` | 5.229 | 5.936 | 10.59x | 2.67x | 12.534 | 1.15e-03 |
+| `256x256` | `cuda-shared-fp32` | 7.611 | 8.497 | 7.27x | 1.84x | 8.611 | 1.15e-03 |
+| `512x512` | `cuda-fp32` | 17.292 | 21.084 | 16.05x | 2.98x | 15.159 | 1.17e-03 |
+| `512x512` | `cuda-shared-fp32` | 25.774 | 29.733 | 10.77x | 2.00x | 10.171 | 1.17e-03 |
+| `1024x1024` | `cuda-fp32` | **62.323** | **75.520** | **25.18x** | **19.94x** | **16.825** | 3.19e-03 |
+| `1024x1024` | `cuda-shared-fp32` | 96.431 | 109.493 | 16.27x | 12.89x | 10.874 | 3.19e-03 |
 
 ### C. Shared-Memory Block Dimension Study (`512x512`, FP64, 1000 Steps)
 
 | Block Dimensions | Threads / Block | Kernel (ms) | End-to-End (ms) | Throughput (GCells/s) |
 |---|---:|---:|---:|---:|
-| `8x8` | 64 | 52.672 | 57.338 | 4.977 |
-| `16x16` | 256 | 53.305 | 56.254 | 4.918 |
-| `32x8` | 256 | 52.726 | 55.935 | 4.972 |
-| `32x16` | 512 | 55.546 | 58.603 | 4.719 |
+| `8x8` | 64 | 52.592 | 57.338 | 4.984 |
+| `16x16` | 256 | 53.236 | 56.254 | 4.924 |
+| `32x8` | 256 | 52.750 | 55.935 | 4.970 |
+| `32x16` | 512 | 55.566 | 58.603 | 4.718 |
 
 ---
 
 ## 4. Interpreting the Results
 
-### 1. Why Small Grids (`128x128`) Show Modest Speedup (~2x) While `1024x1024` Reaches 7.33x (FP64) and 24.50x (FP32)
-- At `128x128` (`16,384` cells), two `double` arrays total only `256 KiB`, which fits cleanly inside the Ryzen 5 4600H CPU's L2/L3 caches (`1.257 GCells/s`).
-- On the GPU, `128x128` only creates `8 × 8 = 64` blocks of `16x16` threads—barely enough work to saturate 14 SMs, while 1000 kernel launches incur fixed launch-latency overhead (~5–6 µs per launch).
-- At `1024x1024` (`1,048,576` cells, `16 MiB` across ping-pong buffers), the CPU spills its L3 cache and drops to `0.703 GCells/s`, whereas the GTX 1650 launches `4,096` blocks per step, saturating all 14 SMs and maintaining `5.157 GCells/s` (FP64) / `17.230 GCells/s` (FP32).
+### 1. The CPU L3 Cache Cliff: Multi-Threaded OpenMP CPU vs. GTX 1650
+Comparing the GPU against **both** 1-thread CPU and all 6 physical cores (`cpu-omp`) reveals a classic memory-hierarchy crossover:
+- **Small/Medium Grids (`128x128` to `512x512`, working set 256 KiB – 4 MiB)**: The arrays fit inside the Ryzen 5 4600H's on-chip L2/L3 caches (`8 MiB` total L3). `cpu-omp` scales almost linearly up to **5.39x** at `512x512` (`51.520 ms`), actually **beating** FP64 GTX 1650 at `128x128` (`5.069 ms` vs `6.161 ms`) and `256x256` (`13.981 ms` vs `18.751 ms`), and tying it at `512x512`!
+- **Large Grid (`1024x1024`, working set 16 MiB)**: Once the grid exceeds the CPU's 8 MiB L3 cache, `cpu-omp` hits the laptop DDR4 DRAM bandwidth ceiling (`1242.7 ms`, only `1.26x` over 1-thread CPU). Meanwhile, the GTX 1650's high-bandwidth GDDR memory scales smoothly: `cuda-shared` FP64 reaches `203.323 ms` (**6.11x faster than all 6 CPU cores**, **7.72x faster than 1T CPU**), and `cuda-fp32` reaches `62.323 ms` (**19.94x faster than 6 CPU cores**, **25.18x faster than 1T CPU**).
+- **Physical Cores (6T) vs. SMT Hyperthreads (12T)**: For memory-bound stencils, running 12 SMT threads on 6 physical cores caused L1/L2 cache thrashing (`101.7 ms` vs `75.4 ms` at `512x512`, and `2755 ms` vs `1254 ms` at `1024x1024`). `cpu-omp` therefore defaults to 1 thread per physical core when `OMP_NUM_THREADS` is unset (while still honoring explicit `OMP_NUM_THREADS`).
 
 ### 2. Why `cuda` Basic Beats `cuda-shared` Up to `512x512`, While `cuda-shared` Wins at `1024x1024` (FP64)
 - **Don't assume shared memory is automatically faster!**
