@@ -213,20 +213,11 @@ Because real silicon's thermal conductivity decreases as temperature rises ($\al
 - CPU solver is single-threaded (intentional clean reference baseline).
 - Single-GPU execution without multi-GPU domain decomposition.
 
----
-
-## 12. Future Research Directions
-
-- Implicit (ADI / Crank-Nicolson) or multi-GPU solvers to overcome the explicit $\Delta t \propto \Delta x^2$ restriction.
-- Multi-region chip floorplans with heterogeneous thermal diffusivities (silicon, $\text{SiO}_2$, copper interconnects).
-- Convective (Robin) cooling boundary conditions representing heatsinks and thermal interface materials.
-- Temporal blocking / persistent kernels and Nsight Compute (`ncu`) roofline profiling.
 
 ---
 
 ## 13. Documentation Index
 
-- [docs/CUDA_FUNDAMENTALS.md](docs/CUDA_FUNDAMENTALS.md) — Threads, blocks, grids, global vs. shared memory, synchronization, double buffering.
+
 - [docs/MATHEMATICAL_MODEL.md](docs/MATHEMATICAL_MODEL.md) — Heat equation, finite-difference stencil, BCs, CFL stability proof.
 - [docs/PERFORMANCE_ANALYSIS.md](docs/PERFORMANCE_ANALYSIS.md) — Full GTX 1650 benchmark data, block-size study, and architectural analysis.
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — Common CUDA, CMake, and stability diagnostics.
