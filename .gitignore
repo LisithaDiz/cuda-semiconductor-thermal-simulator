@@ -15,7 +15,7 @@ __pycache__/
 # Generated simulation outputs and plots (keep results/ directory)
 results/*.csv
 # results/*.png
-results/*.gif
+# results/*.gif
 results/snapshots/
 !results/.gitkeep
 
