@@ -184,15 +184,31 @@ Or run the complete build + test + simulation + visualization + benchmark pipeli
 ./build/thermal_sim --solver cuda-shared --nx 256 --ny 256 --steps 1500 \
   --boundary neumann --hotspot-temp 400 --heat-source 1.0e9 --output results/neumann.csv
 
+# Temperature-dependent silicon diffusivity alpha(T) = alpha * (T_ref / T)^1.3
+./build/thermal_sim --solver cuda-shared --nx 256 --ny 256 --steps 1000 \
+  --hotspot-temp 500 --hotspot-radius 20 --temp-dependent --output results/silicon_alphaT.csv
+
+# Compare constant-alpha vs temperature-dependent silicon alpha(T)
+.venv/bin/python python/visualize.py \
+  --compare-const results/const_alpha_500K.csv \
+  --compare-nonlinear results/silicon_alphaT_500K.csv \
+  --compare-output results/temp_dependent_comparison.png
+
 # View all CLI options
 ./build/thermal_sim --help
 ```
+
+### Nonlinear Silicon $\alpha(T)$ Comparison (256x256, 500 K Hotspot, 1000 Steps)
+
+Because real silicon's thermal conductivity decreases as temperature rises ($\alpha(T) = \alpha_{\text{ref}}(T_{\text{ref}}/T)^{1.3}$), heat escapes hot regions more slowly, retaining a **+24.1 K hotter, sharper core peak** (`411.10 K` vs. `387.01 K`) while conserving total thermal energy identically across CPU, CUDA, and shared-memory CUDA (where shared-memory `alpha_tile` caching delivers **12.1x speedup over CPU** and **1.6x over basic CUDA**).
+
+![Constant alpha vs Temperature-Dependent Silicon alpha(T)](docs/images/temp_dependent_comparison.png)
 
 ---
 
 ## 11. Known Limitations
 
-- Simplified 2D uniform-material continuum model (constant $\alpha$, $\rho$, $c_p$).
+- Simplified 2D single-material continuum model (supports constant $\alpha$ and optional nonlinear silicon $\alpha(T)$, with constant $\rho c_p$).
 - Explicit FTCS time integration requires small time steps ($\Delta t \propto \Delta x^2$) to satisfy $r_x + r_y \le 0.5$.
 - CPU solver is single-threaded (intentional clean reference baseline).
 - Single-GPU execution without multi-GPU domain decomposition.
@@ -202,7 +218,7 @@ Or run the complete build + test + simulation + visualization + benchmark pipeli
 ## 12. Future Research Directions
 
 - Implicit (ADI / Crank-Nicolson) or multi-GPU solvers to overcome the explicit $\Delta t \propto \Delta x^2$ restriction.
-- Multi-region chip floorplans with heterogeneous thermal diffusivities (silicon, $\text{SiO}_2$, copper interconnects) and temperature-dependent $k(T)$.
+- Multi-region chip floorplans with heterogeneous thermal diffusivities (silicon, $\text{SiO}_2$, copper interconnects).
 - Convective (Robin) cooling boundary conditions representing heatsinks and thermal interface materials.
 - Temporal blocking / persistent kernels and Nsight Compute (`ncu`) roofline profiling.
 

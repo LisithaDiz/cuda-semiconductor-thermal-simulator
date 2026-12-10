@@ -78,3 +78,30 @@ $$r_x = r_y = 0.176 \implies r_x + r_y = 0.352 \le 0.5 \quad (\text{stable})$$
    Each of the four domain edges ($i = 0$, $i = N_x - 1$, $j = 0$, $j = N_y - 1$) holds a fixed prescribed temperature (default $300.0\text{ K}$). Only interior cells ($1 \le i \le N_x - 2, \, 1 \le j \le N_y - 2$) are updated by the stencil. Both ping-pong buffers are initialized with the boundary values so boundary cells stay exact on every step.
 2. **Neumann (Insulated / Zero Heat Flux)**:
    $\frac{\partial T}{\partial n} = 0$ on all four boundaries. Implemented via clamped neighbor indices ($i_{\text{left}} = \max(i-1, 0)$, etc.), meaning zero diffusive flux crosses any outer cell face. When $Q = 0$, the discrete sum $\sum_{i,j} T_{i,j}$ is conserved to floating-point machine precision.
+
+---
+
+## 5. Temperature-Dependent Silicon Diffusivity $\alpha(T)$ (Optional Nonlinear Extension)
+
+In real crystalline silicon above room temperature ($300\text{–}800\text{ K}$), phonon-phonon (Umklapp) scattering reduces thermal conductivity strongly as temperature rises:
+
+$$\alpha(T) = \alpha_{\text{ref}} \left(\frac{T_{\text{ref}}}{T}\right)^{\gamma}$$
+
+with default silicon parameters $T_{\text{ref}} = 300.0\text{ K}$ and $\gamma = 1.3$ (enabled via `--temp-dependent`, customizable with `--alpha-ref-temp` and `--alpha-exponent`).
+
+Because $\alpha(T)$ varies in space whenever $T(x, y)$ varies, the governing equation must be written in **conservative divergence form**:
+
+$$\frac{\partial T}{\partial t} = \nabla \cdot \big(\alpha(T)\nabla T\big) + \frac{Q}{\rho c_p}$$
+
+We discretize this using face-averaged diffusivities between cell $(i,j)$ and its four neighbors:
+
+$$\alpha_E = \frac{\alpha(T_{i,j}) + \alpha(T_{i+1,j})}{2}, \quad \alpha_W = \frac{\alpha(T_{i,j}) + \alpha(T_{i-1,j})}{2}, \quad \alpha_N = \frac{\alpha(T_{i,j}) + \alpha(T_{i,j+1})}{2}, \quad \alpha_S = \frac{\alpha(T_{i,j}) + \alpha(T_{i,j-1})}{2}$$
+
+$$T_{i,j}^{n+1} = T_{i,j}^n + \frac{\Delta t}{\Delta x^2}\Big[\alpha_E (T_{i+1,j}^n - T_{i,j}^n) - \alpha_W (T_{i,j}^n - T_{i-1,j}^n)\Big] + \frac{\Delta t}{\Delta y^2}\Big[\alpha_N (T_{i,j+1}^n - T_{i,j}^n) - \alpha_S (T_{i,j}^n - T_{i,j-1}^n)\Big] + \frac{\Delta t \, Q_{i,j}}{\rho c_p}$$
+
+Key properties of this formulation:
+- **Exact reduction**: Setting $\gamma = 0$ reproduces the constant-$\alpha$ 5-point stencil to machine precision.
+- **Exact discrete energy conservation**: Equal and opposite face fluxes telescope to zero across the domain under Neumann BCs.
+- **Sharper hotspots**: Hot cells have lower $\alpha(T)$, trapping heat longer and retaining a higher, steeper peak than the linear constant-$\alpha$ model.
+- **Worst-case CFL check**: Validation evaluates $\alpha_{\max} = \alpha_{\text{ref}} (T_{\text{ref}} / T_{\min})^{\gamma}$ at the coldest temperature $T_{\min}$ so cold regions cannot violate explicit stability.
+

@@ -52,9 +52,15 @@ struct SimulationConfig {
     double dt = 2.0e-5;
 
     // Simplified silicon thermal properties at ~300 K (SI units)
-    double alpha = 8.8e-5;  // Thermal diffusivity (m^2/s)
+    double alpha = 8.8e-5;  // Reference thermal diffusivity at alpha_ref_temp (m^2/s)
     double rho = 2329.0;    // Density (kg/m^3)
     double cp = 700.0;      // Specific heat capacity (J/(kg*K))
+
+    // Optional nonlinear temperature-dependent silicon diffusivity:
+    // alpha(T) = alpha * (alpha_ref_temp / T)^alpha_temp_exponent
+    bool temp_dependent_alpha = false;
+    double alpha_ref_temp = 300.0;      // Reference temperature T_ref (K)
+    double alpha_temp_exponent = 1.3;   // Silicon power-law exponent gamma (>= 0)
 
     // Initial conditions
     double initial_temp = 300.0;   // Background temperature (K)

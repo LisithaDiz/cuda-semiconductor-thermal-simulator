@@ -49,6 +49,11 @@ std::string make_snapshot_path(const std::string& dir, int step) {
     return oss.str();
 }
 
+inline double eval_alpha_cpu(double temp_k, double alpha_ref, double t_ref, double gamma) {
+    const double t_safe = (temp_k > 1.0) ? temp_k : 1.0;
+    return alpha_ref * std::pow(t_ref / t_safe, gamma);
+}
+
 } // namespace
 
 void enforce_dirichlet_boundaries(const SimulationConfig& cfg,
@@ -143,6 +148,10 @@ void export_temperature_csv(const std::string& filepath,
         << "# dy_m: " << cfg.dy << "\n"
         << "# dt_s: " << cfg.dt << "\n"
         << "# alpha_m2_s: " << cfg.alpha << "\n"
+        << "# temp_dependent_alpha: " << (cfg.temp_dependent_alpha ? "true" : "false") << "\n"
+        << "# alpha_ref_temp_K: " << std::fixed << std::setprecision(4) << cfg.alpha_ref_temp << "\n"
+        << "# alpha_exponent: " << std::fixed << std::setprecision(4) << cfg.alpha_temp_exponent << "\n"
+        << std::scientific << std::setprecision(6)
         << "# step: " << step << "\n"
         << "# time_s: " << time_s << "\n"
         << "# boundary: " << boundary_to_string(cfg.boundary_type) << "\n"
@@ -213,7 +222,37 @@ SimulationResult solve_heat_cpu(const SimulationConfig& cfg) {
 
     const double rx = cfg.alpha * cfg.dt / (cfg.dx * cfg.dx);
     const double ry = cfg.alpha * cfg.dt / (cfg.dy * cfg.dy);
+    const double dt_over_dx2 = cfg.dt / (cfg.dx * cfg.dx);
+    const double dt_over_dy2 = cfg.dt / (cfg.dy * cfg.dy);
     const double dt_over_rho_cp = cfg.dt / (cfg.rho * cfg.cp);
+    const bool temp_dep = cfg.temp_dependent_alpha;
+    const double alpha_ref = cfg.alpha;
+    const double t_ref = cfg.alpha_ref_temp;
+    const double gamma = cfg.alpha_temp_exponent;
+
+    auto compute_cell = [&](double center, double left, double right, double down, double up,
+                            std::size_t c) -> double {
+        double val = 0.0;
+        if (!temp_dep) {
+            val = center
+                + rx * (right - 2.0 * center + left)
+                + ry * (up - 2.0 * center + down);
+        } else {
+            // Conservative finite-volume divergence form: div(alpha(T) * grad(T))
+            const double a_c = eval_alpha_cpu(center, alpha_ref, t_ref, gamma);
+            const double a_e = 0.5 * (a_c + eval_alpha_cpu(right, alpha_ref, t_ref, gamma));
+            const double a_w = 0.5 * (a_c + eval_alpha_cpu(left, alpha_ref, t_ref, gamma));
+            const double a_n = 0.5 * (a_c + eval_alpha_cpu(up, alpha_ref, t_ref, gamma));
+            const double a_s = 0.5 * (a_c + eval_alpha_cpu(down, alpha_ref, t_ref, gamma));
+            val = center
+                + dt_over_dx2 * (a_e * (right - center) - a_w * (center - left))
+                + dt_over_dy2 * (a_n * (up - center) - a_s * (center - down));
+        }
+        if (has_heat_source) {
+            val += dt_over_rho_cp * heat_source[c];
+        }
+        return val;
+    };
 
     SimulationResult result;
     result.solver_name = "cpu";
@@ -240,13 +279,7 @@ SimulationResult solve_heat_cpu(const SimulationConfig& cfg) {
                     const double down = t_curr[c - static_cast<std::size_t>(nx)];
                     const double up = t_curr[c + static_cast<std::size_t>(nx)];
 
-                    double val = center
-                               + rx * (right - 2.0 * center + left)
-                               + ry * (up - 2.0 * center + down);
-                    if (has_heat_source) {
-                        val += dt_over_rho_cp * heat_source[c];
-                    }
-                    t_next[c] = val;
+                    t_next[c] = compute_cell(center, left, right, down, up, c);
                 }
             }
         } else {
@@ -265,13 +298,7 @@ SimulationResult solve_heat_cpu(const SimulationConfig& cfg) {
                     const double down = t_curr[grid_index(i, j_down, nx)];
                     const double up = t_curr[grid_index(i, j_up, nx)];
 
-                    double val = center
-                               + rx * (right - 2.0 * center + left)
-                               + ry * (up - 2.0 * center + down);
-                    if (has_heat_source) {
-                        val += dt_over_rho_cp * heat_source[c];
-                    }
-                    t_next[c] = val;
+                    t_next[c] = compute_cell(center, left, right, down, up, c);
                 }
             }
         }

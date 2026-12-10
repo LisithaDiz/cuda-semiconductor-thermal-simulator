@@ -58,7 +58,14 @@ int main(int argc, char** argv) {
                   << "  Stability: rx=" << rx << ", ry=" << ry
                   << ", rx+ry=" << std::fixed << std::setprecision(4) << (rx + ry)
                   << " <= 0.5000 (OK)\n"
-                  << "  Boundary : " << thermal::boundary_to_string(cfg.boundary_type) << "\n";
+                  << "  Boundary : " << thermal::boundary_to_string(cfg.boundary_type) << "\n"
+                  << "  Material : "
+                  << (cfg.temp_dependent_alpha
+                          ? ("nonlinear silicon alpha(T) = alpha * (T_ref/T)^" +
+                             std::to_string(cfg.alpha_temp_exponent) +
+                             " (T_ref=" + std::to_string(cfg.alpha_ref_temp) + " K)")
+                          : "constant thermal diffusivity alpha")
+                  << "\n";
 
         const thermal::SimulationResult result = thermal::run_simulation(cfg);
 

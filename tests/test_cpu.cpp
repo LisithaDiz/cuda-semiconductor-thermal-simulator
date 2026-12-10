@@ -242,6 +242,85 @@ void test_uniform_heat_source_analytical() {
           "expected=" + std::to_string(expected_temp) + " max_err=" + std::to_string(max_err));
 }
 
+void test_temp_dependent_silicon_cpu() {
+    // 1. Zero-exponent equivalence: alpha(T) with gamma = 0 matches constant-alpha
+    {
+        auto cfg_const = make_base_config(48, 48, 150);
+        cfg_const.hotspot_temp = 480.0;
+        auto cfg_g0 = cfg_const;
+        cfg_g0.temp_dependent_alpha = true;
+        cfg_g0.alpha_temp_exponent = 0.0;
+
+        const auto r_const = thermal::solve_heat_cpu(cfg_const);
+        const auto r_g0 = thermal::solve_heat_cpu(cfg_g0);
+        double max_diff = 0.0;
+        for (std::size_t i = 0; i < r_const.temperature.size(); ++i) {
+            max_diff = std::max(max_diff, std::abs(r_const.temperature[i] - r_g0.temperature[i]));
+        }
+        check(max_diff < 1e-12,
+              "Nonlinear alpha(T): gamma=0 reduces exactly to constant-alpha model",
+              "max_diff=" + std::to_string(max_diff));
+    }
+
+    // 2. Sharper hotspot check: lower k(T) at high T keeps hotspot peak strictly hotter
+    {
+        auto cfg_const = make_base_config(64, 64, 300);
+        cfg_const.hotspot_temp = 500.0;
+        cfg_const.hotspot_radius = 8.0;
+        auto cfg_nl = cfg_const;
+        cfg_nl.temp_dependent_alpha = true;
+        cfg_nl.alpha_ref_temp = 300.0;
+        cfg_nl.alpha_temp_exponent = 1.3;
+
+        const auto r_const = thermal::solve_heat_cpu(cfg_const);
+        const auto r_nl = thermal::solve_heat_cpu(cfg_nl);
+        const double peak_const = *std::max_element(r_const.temperature.begin(), r_const.temperature.end());
+        const double peak_nl = *std::max_element(r_nl.temperature.begin(), r_nl.temperature.end());
+
+        std::ostringstream oss;
+        oss << "peak_const=" << peak_const << " K, peak_alpha(T)=" << peak_nl << " K";
+        check(peak_nl > peak_const + 5.0 && peak_nl < 500.0,
+              "Nonlinear alpha(T): Decreasing silicon conductivity produces sharper/hotter hotspot",
+              oss.str());
+    }
+
+    // 3. Conservative Neumann energy conservation with nonlinear alpha(T)
+    {
+        auto cfg = make_base_config(48, 48, 300);
+        cfg.boundary_type = thermal::BoundaryType::Neumann;
+        cfg.hotspot_temp = 500.0;
+        cfg.temp_dependent_alpha = true;
+        cfg.alpha_ref_temp = 300.0;
+        cfg.alpha_temp_exponent = 1.3;
+
+        std::vector<double> t0, q0;
+        thermal::initialize_fields(cfg, t0, q0);
+        const double sum0 = std::accumulate(t0.begin(), t0.end(), 0.0);
+
+        const auto res = thermal::solve_heat_cpu(cfg);
+        const double sum1 = std::accumulate(res.temperature.begin(), res.temperature.end(), 0.0);
+        const double rel_err = std::abs(sum1 - sum0) / sum0;
+        check(rel_err < 1e-12,
+              "Nonlinear alpha(T): Conservative divergence stencil preserves Neumann thermal energy",
+              "rel_err=" + std::to_string(rel_err));
+    }
+
+    // 4. Cold-temperature stability guard: T_min < T_ref increases alpha_max and tightens CFL
+    {
+        auto cfg = make_base_config(32, 32, 10);
+        cfg.initial_temp = 200.0; // Below T_ref = 300 K => alpha(200 K) ~ 1.69x alpha_ref
+        cfg.bc_left = cfg.bc_right = cfg.bc_top = cfg.bc_bottom = 200.0;
+        cfg.dt = 2.0e-5; // Stable for constant alpha (rx+ry=0.352), unstable for alpha(200 K) (~0.596 > 0.5)
+        cfg.temp_dependent_alpha = true;
+        cfg.alpha_ref_temp = 300.0;
+        cfg.alpha_temp_exponent = 1.3;
+
+        std::string err;
+        const bool ok_reject = !thermal::validate_config(cfg, err);
+        check(ok_reject, "Nonlinear alpha(T): Cold-domain alpha_max CFL violation rejected", err);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -254,6 +333,7 @@ int main() {
     test_input_validation();
     test_neumann_energy_conservation();
     test_uniform_heat_source_analytical();
+    test_temp_dependent_silicon_cpu();
 
     std::cout << "\nCPU test suite summary: "
               << (g_failures == 0 ? "ALL PASSED" : "FAILURES DETECTED")

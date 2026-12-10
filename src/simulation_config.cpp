@@ -1,5 +1,6 @@
 #include "simulation_config.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -254,6 +255,13 @@ std::string as_string(const JsonValue& v, const std::string& key) {
     throw std::runtime_error("JSON key '" + key + "' must be a string");
 }
 
+bool as_bool(const JsonValue& v, const std::string& key) {
+    if (auto* b = std::get_if<bool>(&v.data)) {
+        return *b;
+    }
+    throw std::runtime_error("JSON key '" + key + "' must be a boolean");
+}
+
 } // namespace
 
 std::string solver_to_string(SolverType solver) {
@@ -360,6 +368,12 @@ bool load_config_json(const std::string& path, SimulationConfig& cfg, std::strin
                 cfg.dt = as_double(val, key);
             } else if (key == "alpha") {
                 cfg.alpha = as_double(val, key);
+            } else if (key == "temp_dependent_alpha") {
+                cfg.temp_dependent_alpha = as_bool(val, key);
+            } else if (key == "alpha_ref_temp") {
+                cfg.alpha_ref_temp = as_double(val, key);
+            } else if (key == "alpha_temp_exponent") {
+                cfg.alpha_temp_exponent = as_double(val, key);
             } else if (key == "rho") {
                 cfg.rho = as_double(val, key);
             } else if (key == "cp") {
@@ -538,6 +552,20 @@ bool parse_cli_args(int argc,
                 error_msg = "Invalid floating-point value for --alpha: '" + val + "'";
                 return false;
             }
+        } else if (arg == "--temp-dependent") {
+            cfg.temp_dependent_alpha = true;
+        } else if (arg == "--alpha-ref-temp") {
+            if (!require_value(i, arg, val)) return false;
+            if (!parse_strict_double(val, cfg.alpha_ref_temp)) {
+                error_msg = "Invalid floating-point value for --alpha-ref-temp: '" + val + "'";
+                return false;
+            }
+        } else if (arg == "--alpha-exponent") {
+            if (!require_value(i, arg, val)) return false;
+            if (!parse_strict_double(val, cfg.alpha_temp_exponent)) {
+                error_msg = "Invalid floating-point value for --alpha-exponent: '" + val + "'";
+                return false;
+            }
         } else if (arg == "--rho") {
             if (!require_value(i, arg, val)) return false;
             if (!parse_strict_double(val, cfg.rho)) {
@@ -678,6 +706,14 @@ bool validate_config(const SimulationConfig& cfg, std::string& error_msg) {
         error_msg = "Material properties alpha, rho, and cp must be finite and > 0";
         return false;
     }
+    if (!std::isfinite(cfg.alpha_ref_temp) || cfg.alpha_ref_temp <= 0.0) {
+        error_msg = "Reference temperature --alpha-ref-temp must be finite and > 0 K";
+        return false;
+    }
+    if (!std::isfinite(cfg.alpha_temp_exponent) || cfg.alpha_temp_exponent < 0.0) {
+        error_msg = "Power-law exponent --alpha-exponent must be finite and >= 0";
+        return false;
+    }
     if (!std::isfinite(cfg.initial_temp) || cfg.initial_temp <= 0.0) {
         error_msg = "Invalid initial temperature: must be > 0 K (got " +
                     std::to_string(cfg.initial_temp) + " K)";
@@ -718,16 +754,39 @@ bool validate_config(const SimulationConfig& cfg, std::string& error_msg) {
     }
 
     // Explicit 2D finite-difference CFL stability check: rx + ry <= 0.5
-    const double rx = cfg.alpha * cfg.dt / (cfg.dx * cfg.dx);
-    const double ry = cfg.alpha * cfg.dt / (cfg.dy * cfg.dy);
+    // For temperature-dependent alpha(T) = alpha * (T_ref / T)^gamma (gamma >= 0),
+    // the maximum diffusivity occurs at the minimum temperature in the domain.
+    double alpha_max = cfg.alpha;
+    if (cfg.temp_dependent_alpha && cfg.alpha_temp_exponent > 0.0) {
+        double t_min_bound = cfg.initial_temp;
+        if (cfg.hotspot_radius > 0.0) {
+            t_min_bound = std::min(t_min_bound, cfg.hotspot_temp);
+        }
+        if (cfg.boundary_type == BoundaryType::Dirichlet) {
+            t_min_bound = std::min({t_min_bound, cfg.bc_left, cfg.bc_right, cfg.bc_top, cfg.bc_bottom});
+        }
+        for (const auto& hs : cfg.extra_hotspots) {
+            if (hs.radius_cells > 0.0) {
+                t_min_bound = std::min(t_min_bound, hs.temp_k);
+            }
+        }
+        alpha_max = cfg.alpha * std::pow(cfg.alpha_ref_temp / t_min_bound, cfg.alpha_temp_exponent);
+    }
+
+    const double rx = alpha_max * cfg.dt / (cfg.dx * cfg.dx);
+    const double ry = alpha_max * cfg.dt / (cfg.dy * cfg.dy);
     const double stability_sum = rx + ry;
     if (stability_sum > 0.5) {
-        const double dt_max = 0.5 / (cfg.alpha * (1.0 / (cfg.dx * cfg.dx) + 1.0 / (cfg.dy * cfg.dy)));
+        const double dt_max = 0.5 / (alpha_max * (1.0 / (cfg.dx * cfg.dx) + 1.0 / (cfg.dy * cfg.dy)));
         std::ostringstream oss;
         oss << std::scientific << std::setprecision(4)
             << "Numerical stability condition violated: rx + ry = "
             << rx << " + " << ry << " = " << std::fixed << std::setprecision(6) << stability_sum
-            << " > 0.5 (explicit 2D diffusion limit).\n"
+            << " > 0.5 (explicit 2D diffusion limit";
+        if (cfg.temp_dependent_alpha) {
+            oss << " using worst-case alpha_max=" << std::scientific << std::setprecision(4) << alpha_max;
+        }
+        oss << ").\n"
             << "  Reduce --dt to <= " << std::scientific << std::setprecision(4) << dt_max
             << " s (or increase dx/dy, or reduce alpha).";
         error_msg = oss.str();
@@ -755,7 +814,10 @@ void print_usage(const char* program_name) {
         << "  --dy <double>             Grid spacing in Y in meters (default: 1.0e-4)\n"
         << "  --dt <double>             Time step in seconds (default: 2.0e-5)\n\n"
         << "Material & Thermal Conditions (default: simplified Si at 300 K):\n"
-        << "  --alpha <double>          Thermal diffusivity in m^2/s (default: 8.8e-5)\n"
+        << "  --alpha <double>          Reference thermal diffusivity in m^2/s (default: 8.8e-5)\n"
+        << "  --temp-dependent          Enable nonlinear silicon alpha(T) = alpha * (T_ref / T)^gamma\n"
+        << "  --alpha-ref-temp <double> Reference temperature T_ref in K for alpha(T) (default: 300.0)\n"
+        << "  --alpha-exponent <double> Power-law exponent gamma for silicon alpha(T) (default: 1.3)\n"
         << "  --rho <double>            Density in kg/m^3 (default: 2329.0)\n"
         << "  --cp <double>             Specific heat capacity in J/(kg*K) (default: 700.0)\n"
         << "  --initial-temp <double>   Background temperature in K (default: 300.0)\n"

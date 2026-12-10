@@ -2,10 +2,12 @@
 #include "heat_solver.h"
 
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace thermal {
@@ -22,7 +24,21 @@ std::string make_snapshot_path(const std::string& dir, int step) {
     return oss.str();
 }
 
-template <typename Real, int BLOCK_X, int BLOCK_Y>
+template <typename Real>
+__device__ __forceinline__ Real eval_alpha_shared_device(Real temp_k,
+                                                         Real alpha_ref,
+                                                         Real t_ref,
+                                                         Real gamma) {
+    const Real t_safe = (temp_k > static_cast<Real>(1.0)) ? temp_k : static_cast<Real>(1.0);
+    const Real ratio = t_ref / t_safe;
+    if constexpr (std::is_same_v<Real, float>) {
+        return alpha_ref * powf(ratio, gamma);
+    } else {
+        return alpha_ref * pow(ratio, gamma);
+    }
+}
+
+template <typename Real, int BLOCK_X, int BLOCK_Y, bool TempDependent>
 __global__ void heat_step_shared_kernel(const Real* __restrict__ t_curr,
                                         Real* __restrict__ t_next,
                                         const Real* __restrict__ heat_source,
@@ -30,11 +46,19 @@ __global__ void heat_step_shared_kernel(const Real* __restrict__ t_curr,
                                         int ny,
                                         Real rx,
                                         Real ry,
+                                        Real dt_over_dx2,
+                                        Real dt_over_dy2,
+                                        Real alpha_ref,
+                                        Real t_ref,
+                                        Real gamma,
                                         Real dt_over_rho_cp,
                                         bool is_dirichlet,
                                         bool has_heat_source) {
     // 2D shared-memory tile padded with a 1-cell halo on all four sides
     __shared__ Real tile[BLOCK_Y + 2][BLOCK_X + 2];
+    // For nonlinear alpha(T), cache alpha(T) in shared memory so each cell computes
+    // pow() once instead of 5 times per stencil evaluation.
+    __shared__ Real alpha_tile[TempDependent ? (BLOCK_Y + 2) : 1][TempDependent ? (BLOCK_X + 2) : 1];
 
     const int tx = static_cast<int>(threadIdx.x);
     const int ty = static_cast<int>(threadIdx.y);
@@ -50,29 +74,49 @@ __global__ void heat_step_shared_kernel(const Real* __restrict__ t_curr,
     const int cgy = clamp_coord(gy, 0, ny - 1);
 
     // Every thread unconditionally loads its center cell before barrier synchronization
-    tile[sy][sx] = t_curr[static_cast<std::size_t>(cgy) * static_cast<std::size_t>(nx) +
-                          static_cast<std::size_t>(cgx)];
+    const Real c_val = t_curr[static_cast<std::size_t>(cgy) * static_cast<std::size_t>(nx) +
+                              static_cast<std::size_t>(cgx)];
+    tile[sy][sx] = c_val;
+    if constexpr (TempDependent) {
+        alpha_tile[sy][sx] = eval_alpha_shared_device(c_val, alpha_ref, t_ref, gamma);
+    }
 
     // Edge threads load the 1-cell halo surrounding the block tile
     if (tx == 0) {
         const int hx = clamp_coord(gx - 1, 0, nx - 1);
-        tile[sy][0] = t_curr[static_cast<std::size_t>(cgy) * static_cast<std::size_t>(nx) +
-                             static_cast<std::size_t>(hx)];
+        const Real h_val = t_curr[static_cast<std::size_t>(cgy) * static_cast<std::size_t>(nx) +
+                                  static_cast<std::size_t>(hx)];
+        tile[sy][0] = h_val;
+        if constexpr (TempDependent) {
+            alpha_tile[sy][0] = eval_alpha_shared_device(h_val, alpha_ref, t_ref, gamma);
+        }
     }
     if (tx == BLOCK_X - 1) {
         const int hx = clamp_coord(gx + 1, 0, nx - 1);
-        tile[sy][BLOCK_X + 1] = t_curr[static_cast<std::size_t>(cgy) * static_cast<std::size_t>(nx) +
-                                       static_cast<std::size_t>(hx)];
+        const Real h_val = t_curr[static_cast<std::size_t>(cgy) * static_cast<std::size_t>(nx) +
+                                  static_cast<std::size_t>(hx)];
+        tile[sy][BLOCK_X + 1] = h_val;
+        if constexpr (TempDependent) {
+            alpha_tile[sy][BLOCK_X + 1] = eval_alpha_shared_device(h_val, alpha_ref, t_ref, gamma);
+        }
     }
     if (ty == 0) {
         const int hy = clamp_coord(gy - 1, 0, ny - 1);
-        tile[0][sx] = t_curr[static_cast<std::size_t>(hy) * static_cast<std::size_t>(nx) +
-                             static_cast<std::size_t>(cgx)];
+        const Real h_val = t_curr[static_cast<std::size_t>(hy) * static_cast<std::size_t>(nx) +
+                                  static_cast<std::size_t>(cgx)];
+        tile[0][sx] = h_val;
+        if constexpr (TempDependent) {
+            alpha_tile[0][sx] = eval_alpha_shared_device(h_val, alpha_ref, t_ref, gamma);
+        }
     }
     if (ty == BLOCK_Y - 1) {
         const int hy = clamp_coord(gy + 1, 0, ny - 1);
-        tile[BLOCK_Y + 1][sx] = t_curr[static_cast<std::size_t>(hy) * static_cast<std::size_t>(nx) +
-                                       static_cast<std::size_t>(cgx)];
+        const Real h_val = t_curr[static_cast<std::size_t>(hy) * static_cast<std::size_t>(nx) +
+                                  static_cast<std::size_t>(cgx)];
+        tile[BLOCK_Y + 1][sx] = h_val;
+        if constexpr (TempDependent) {
+            alpha_tile[BLOCK_Y + 1][sx] = eval_alpha_shared_device(h_val, alpha_ref, t_ref, gamma);
+        }
     }
 
     // All threads in the block must reach this barrier before reading neighbor cells
@@ -93,9 +137,22 @@ __global__ void heat_step_shared_kernel(const Real* __restrict__ t_curr,
 
     const std::size_t out_idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(nx) +
                                 static_cast<std::size_t>(gx);
-    Real val = center
-             + rx * (right - static_cast<Real>(2.0) * center + left)
-             + ry * (up - static_cast<Real>(2.0) * center + down);
+    Real val;
+    if constexpr (!TempDependent) {
+        val = center
+            + rx * (right - static_cast<Real>(2.0) * center + left)
+            + ry * (up - static_cast<Real>(2.0) * center + down);
+    } else {
+        // Conservative divergence form reusing precomputed shared-memory alpha_tile
+        const Real a_c = alpha_tile[sy][sx];
+        const Real a_e = static_cast<Real>(0.5) * (a_c + alpha_tile[sy][sx + 1]);
+        const Real a_w = static_cast<Real>(0.5) * (a_c + alpha_tile[sy][sx - 1]);
+        const Real a_n = static_cast<Real>(0.5) * (a_c + alpha_tile[sy + 1][sx]);
+        const Real a_s = static_cast<Real>(0.5) * (a_c + alpha_tile[sy - 1][sx]);
+        val = center
+            + dt_over_dx2 * (a_e * (right - center) - a_w * (center - left))
+            + dt_over_dy2 * (a_n * (up - center) - a_s * (center - down));
+    }
     if (has_heat_source) {
         val += dt_over_rho_cp * heat_source[out_idx];
     }
@@ -176,8 +233,14 @@ SimulationResult solve_heat_cuda_shared_impl(const SimulationConfig& cfg,
 
     const Real rx = static_cast<Real>(cfg.alpha * cfg.dt / (cfg.dx * cfg.dx));
     const Real ry = static_cast<Real>(cfg.alpha * cfg.dt / (cfg.dy * cfg.dy));
+    const Real dt_over_dx2 = static_cast<Real>(cfg.dt / (cfg.dx * cfg.dx));
+    const Real dt_over_dy2 = static_cast<Real>(cfg.dt / (cfg.dy * cfg.dy));
+    const Real alpha_ref = static_cast<Real>(cfg.alpha);
+    const Real t_ref = static_cast<Real>(cfg.alpha_ref_temp);
+    const Real gamma = static_cast<Real>(cfg.alpha_temp_exponent);
     const Real dt_over_rho_cp = static_cast<Real>(cfg.dt / (cfg.rho * cfg.cp));
     const bool is_dirichlet = (cfg.boundary_type == BoundaryType::Dirichlet);
+    const bool temp_dep = cfg.temp_dependent_alpha;
 
     const dim3 block_dim(BLOCK_X, BLOCK_Y);
     const dim3 grid_dim(static_cast<unsigned int>((nx + BLOCK_X - 1) / BLOCK_X),
@@ -202,17 +265,41 @@ SimulationResult solve_heat_cuda_shared_impl(const SimulationConfig& cfg,
             kern_start.record();
         }
 
-        heat_step_shared_kernel<Real, BLOCK_X, BLOCK_Y><<<grid_dim, block_dim>>>(
-            d_curr.data(),
-            d_next.data(),
-            has_heat_source ? d_q.data() : nullptr,
-            nx,
-            ny,
-            rx,
-            ry,
-            dt_over_rho_cp,
-            is_dirichlet,
-            has_heat_source);
+        if (!temp_dep) {
+            heat_step_shared_kernel<Real, BLOCK_X, BLOCK_Y, false><<<grid_dim, block_dim>>>(
+                d_curr.data(),
+                d_next.data(),
+                has_heat_source ? d_q.data() : nullptr,
+                nx,
+                ny,
+                rx,
+                ry,
+                dt_over_dx2,
+                dt_over_dy2,
+                alpha_ref,
+                t_ref,
+                gamma,
+                dt_over_rho_cp,
+                is_dirichlet,
+                has_heat_source);
+        } else {
+            heat_step_shared_kernel<Real, BLOCK_X, BLOCK_Y, true><<<grid_dim, block_dim>>>(
+                d_curr.data(),
+                d_next.data(),
+                has_heat_source ? d_q.data() : nullptr,
+                nx,
+                ny,
+                rx,
+                ry,
+                dt_over_dx2,
+                dt_over_dy2,
+                alpha_ref,
+                t_ref,
+                gamma,
+                dt_over_rho_cp,
+                is_dirichlet,
+                has_heat_source);
+        }
         CUDA_CHECK_LAST_ERROR();
 
         if (need_mid_transfers) {

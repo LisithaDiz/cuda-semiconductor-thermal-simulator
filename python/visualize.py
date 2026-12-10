@@ -279,6 +279,84 @@ def plot_stats_history(stats_csv: str, output_png: str) -> None:
     print(f"Saved stats plot: {output_png}")
 
 
+def plot_model_comparison(const_csv: str, nl_csv: str, output_png: str) -> None:
+    """Compare constant-alpha vs temperature-dependent silicon alpha(T) fields."""
+    meta_c, grid_c = load_temperature_csv(const_csv)
+    meta_n, grid_n = load_temperature_csv(nl_csv)
+    if grid_c.shape != grid_n.shape:
+        raise ValueError(
+            f"Comparison grid shapes differ: {grid_c.shape} vs {grid_n.shape}"
+        )
+
+    extent = physical_extent_mm(meta_n, grid_n.shape)
+    vmin = min(float(np.min(grid_c)), float(np.min(grid_n)))
+    vmax = max(float(np.max(grid_c)), float(np.max(grid_n)))
+
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5.0), dpi=150)
+
+    # Panel 1: Constant alpha
+    im0 = axes[0].imshow(
+        grid_c, origin="lower", extent=extent, cmap="inferno", vmin=vmin, vmax=vmax, aspect="equal"
+    )
+    axes[0].set_title(
+        f"Constant Diffusivity α\nPeak = {np.max(grid_c):.2f} K",
+        fontsize=11,
+        fontweight="bold",
+    )
+    axes[0].set_xlabel("X Position (mm)", fontsize=10)
+    axes[0].set_ylabel("Y Position (mm)", fontsize=10)
+    fig.colorbar(im0, ax=axes[0], fraction=0.046, pad=0.04).set_label("T (K)")
+
+    # Panel 2: Temperature-dependent silicon alpha(T)
+    gamma = meta_n.get("alpha_exponent", "1.3")
+    im1 = axes[1].imshow(
+        grid_n, origin="lower", extent=extent, cmap="inferno", vmin=vmin, vmax=vmax, aspect="equal"
+    )
+    axes[1].set_title(
+        f"Silicon α(T) ∝ (T_ref/T)^{gamma}\nPeak = {np.max(grid_n):.2f} K "
+        f"(+{np.max(grid_n) - np.max(grid_c):.2f} K)",
+        fontsize=11,
+        fontweight="bold",
+    )
+    axes[1].set_xlabel("X Position (mm)", fontsize=10)
+    axes[1].set_ylabel("Y Position (mm)", fontsize=10)
+    fig.colorbar(im1, ax=axes[1], fraction=0.046, pad=0.04).set_label("T (K)")
+
+    # Panel 3: 1D Centerline cross-section
+    mid_y = grid_c.shape[0] // 2
+    x_mm = np.linspace(extent[0], extent[1], grid_c.shape[1])
+    axes[2].plot(x_mm, grid_c[mid_y, :], "--", color="#1f77b4", linewidth=2.0, label="Constant α")
+    axes[2].plot(x_mm, grid_n[mid_y, :], "-", color="#d62728", linewidth=2.2, label=f"Silicon α(T) (γ={gamma})")
+    axes[2].fill_between(
+        x_mm,
+        grid_c[mid_y, :],
+        grid_n[mid_y, :],
+        where=(grid_n[mid_y, :] >= grid_c[mid_y, :]),
+        color="#d62728",
+        alpha=0.15,
+        label="Hotter core (lower k(T))",
+    )
+    axes[2].set_title("Centerline Profile (Sharper Hotspot)", fontsize=11, fontweight="bold")
+    axes[2].set_xlabel("X Position (mm)", fontsize=10)
+    axes[2].set_ylabel("Temperature (K)", fontsize=10)
+    axes[2].grid(True, linestyle="--", alpha=0.4)
+    axes[2].legend(fontsize=9)
+
+    step = meta_n.get("step", "?")
+    time_ms = float(meta_n.get("time_s", "0")) * 1e3
+    fig.suptitle(
+        f"Effect of Temperature-Dependent Silicon Thermal Conductivity (Step {step}, t = {time_ms:.2f} ms)",
+        fontsize=13,
+        fontweight="bold",
+    )
+
+    os.makedirs(os.path.dirname(output_png) or ".", exist_ok=True)
+    fig.tight_layout()
+    fig.savefig(output_png, dpi=300)
+    plt.close(fig)
+    print(f"Saved model comparison plot: {output_png}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Visualize 2D semiconductor heat diffusion simulation outputs."
@@ -294,10 +372,17 @@ def main() -> int:
     parser.add_argument("--stats", help="Optional path to time-series stats CSV")
     parser.add_argument("--stats-output", default="results/temperature_stats.png",
                         help="Output PNG path for temperature-vs-time plot")
+    parser.add_argument("--compare-const", help="Constant-alpha CSV for side-by-side comparison")
+    parser.add_argument("--compare-nonlinear", help="Temperature-dependent alpha(T) CSV for comparison")
+    parser.add_argument("--compare-output", default="results/temp_dependent_comparison.png",
+                        help="Output PNG path for constant-vs-alpha(T) comparison")
 
     args = parser.parse_args()
-    if not args.input and not args.snapshot_dir and not args.stats:
-        parser.error("Provide at least one of --input, --snapshot-dir, or --stats")
+    has_compare = bool(args.compare_const and args.compare_nonlinear)
+    if bool(args.compare_const) != bool(args.compare_nonlinear):
+        parser.error("Provide both --compare-const and --compare-nonlinear together")
+    if not args.input and not args.snapshot_dir and not args.stats and not has_compare:
+        parser.error("Provide at least one of --input, --snapshot-dir, --stats, or --compare-*")
 
     try:
         if args.input:
@@ -308,6 +393,8 @@ def main() -> int:
                 create_diffusion_animation(args.snapshot_dir, args.animate, fps=args.fps)
         if args.stats:
             plot_stats_history(args.stats, args.stats_output)
+        if has_compare:
+            plot_model_comparison(args.compare_const, args.compare_nonlinear, args.compare_output)
     except Exception as exc:
         print(f"Visualization error: {exc}", file=sys.stderr)
         return 1

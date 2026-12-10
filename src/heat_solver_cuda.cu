@@ -2,6 +2,7 @@
 #include "heat_solver.h"
 
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -21,6 +22,20 @@ std::string make_snapshot_path(const std::string& dir, int step) {
 }
 
 template <typename Real>
+__device__ __forceinline__ Real eval_alpha_device(Real temp_k,
+                                                  Real alpha_ref,
+                                                  Real t_ref,
+                                                  Real gamma) {
+    const Real t_safe = (temp_k > static_cast<Real>(1.0)) ? temp_k : static_cast<Real>(1.0);
+    const Real ratio = t_ref / t_safe;
+    if constexpr (std::is_same_v<Real, float>) {
+        return alpha_ref * powf(ratio, gamma);
+    } else {
+        return alpha_ref * pow(ratio, gamma);
+    }
+}
+
+template <typename Real, bool TempDependent>
 __global__ void heat_step_basic_kernel(const Real* __restrict__ t_curr,
                                        Real* __restrict__ t_next,
                                        const Real* __restrict__ heat_source,
@@ -28,6 +43,11 @@ __global__ void heat_step_basic_kernel(const Real* __restrict__ t_curr,
                                        int ny,
                                        Real rx,
                                        Real ry,
+                                       Real dt_over_dx2,
+                                       Real dt_over_dy2,
+                                       Real alpha_ref,
+                                       Real t_ref,
+                                       Real gamma,
                                        Real dt_over_rho_cp,
                                        bool is_dirichlet,
                                        bool has_heat_source) {
@@ -39,26 +59,21 @@ __global__ void heat_step_basic_kernel(const Real* __restrict__ t_curr,
         return;
     }
 
-    if (is_dirichlet) {
+    if (is_dirichlet && (i == 0 || i == nx - 1 || j == 0 || j == ny - 1)) {
         // Fixed-temperature boundary cells are never overwritten
-        if (i == 0 || i == nx - 1 || j == 0 || j == ny - 1) {
-            return;
-        }
-        const std::size_t idx = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
-                                static_cast<std::size_t>(i);
-        const Real center = t_curr[idx];
-        const Real left = t_curr[idx - 1];
-        const Real right = t_curr[idx + 1];
-        const Real down = t_curr[idx - static_cast<std::size_t>(nx)];
-        const Real up = t_curr[idx + static_cast<std::size_t>(nx)];
+        return;
+    }
 
-        Real val = center
-                 + rx * (right - static_cast<Real>(2.0) * center + left)
-                 + ry * (up - static_cast<Real>(2.0) * center + down);
-        if (has_heat_source) {
-            val += dt_over_rho_cp * heat_source[idx];
-        }
-        t_next[idx] = val;
+    const std::size_t idx = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
+                            static_cast<std::size_t>(i);
+    const Real center = t_curr[idx];
+    Real left, right, down, up;
+
+    if (is_dirichlet) {
+        left = t_curr[idx - 1];
+        right = t_curr[idx + 1];
+        down = t_curr[idx - static_cast<std::size_t>(nx)];
+        up = t_curr[idx + static_cast<std::size_t>(nx)];
     } else {
         // Insulated Neumann boundary: clamp neighbor indices at domain edges
         const int i_left = (i > 0) ? (i - 1) : 0;
@@ -66,26 +81,37 @@ __global__ void heat_step_basic_kernel(const Real* __restrict__ t_curr,
         const int j_down = (j > 0) ? (j - 1) : 0;
         const int j_up = (j + 1 < ny) ? (j + 1) : (ny - 1);
 
-        const std::size_t idx = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
-                                static_cast<std::size_t>(i);
-        const Real center = t_curr[idx];
-        const Real left = t_curr[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
-                                 static_cast<std::size_t>(i_left)];
-        const Real right = t_curr[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
-                                  static_cast<std::size_t>(i_right)];
-        const Real down = t_curr[static_cast<std::size_t>(j_down) * static_cast<std::size_t>(nx) +
-                                 static_cast<std::size_t>(i)];
-        const Real up = t_curr[static_cast<std::size_t>(j_up) * static_cast<std::size_t>(nx) +
-                               static_cast<std::size_t>(i)];
-
-        Real val = center
-                 + rx * (right - static_cast<Real>(2.0) * center + left)
-                 + ry * (up - static_cast<Real>(2.0) * center + down);
-        if (has_heat_source) {
-            val += dt_over_rho_cp * heat_source[idx];
-        }
-        t_next[idx] = val;
+        left = t_curr[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
+                      static_cast<std::size_t>(i_left)];
+        right = t_curr[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) +
+                       static_cast<std::size_t>(i_right)];
+        down = t_curr[static_cast<std::size_t>(j_down) * static_cast<std::size_t>(nx) +
+                      static_cast<std::size_t>(i)];
+        up = t_curr[static_cast<std::size_t>(j_up) * static_cast<std::size_t>(nx) +
+                    static_cast<std::size_t>(i)];
     }
+
+    Real val;
+    if constexpr (!TempDependent) {
+        val = center
+            + rx * (right - static_cast<Real>(2.0) * center + left)
+            + ry * (up - static_cast<Real>(2.0) * center + down);
+    } else {
+        // Conservative divergence form: div(alpha(T) * grad(T))
+        const Real a_c = eval_alpha_device(center, alpha_ref, t_ref, gamma);
+        const Real a_e = static_cast<Real>(0.5) * (a_c + eval_alpha_device(right, alpha_ref, t_ref, gamma));
+        const Real a_w = static_cast<Real>(0.5) * (a_c + eval_alpha_device(left, alpha_ref, t_ref, gamma));
+        const Real a_n = static_cast<Real>(0.5) * (a_c + eval_alpha_device(up, alpha_ref, t_ref, gamma));
+        const Real a_s = static_cast<Real>(0.5) * (a_c + eval_alpha_device(down, alpha_ref, t_ref, gamma));
+        val = center
+            + dt_over_dx2 * (a_e * (right - center) - a_w * (center - left))
+            + dt_over_dy2 * (a_n * (up - center) - a_s * (center - down));
+    }
+
+    if (has_heat_source) {
+        val += dt_over_rho_cp * heat_source[idx];
+    }
+    t_next[idx] = val;
 }
 
 template <typename Real>
@@ -164,8 +190,14 @@ SimulationResult solve_heat_cuda_impl(const SimulationConfig& cfg,
 
     const Real rx = static_cast<Real>(cfg.alpha * cfg.dt / (cfg.dx * cfg.dx));
     const Real ry = static_cast<Real>(cfg.alpha * cfg.dt / (cfg.dy * cfg.dy));
+    const Real dt_over_dx2 = static_cast<Real>(cfg.dt / (cfg.dx * cfg.dx));
+    const Real dt_over_dy2 = static_cast<Real>(cfg.dt / (cfg.dy * cfg.dy));
+    const Real alpha_ref = static_cast<Real>(cfg.alpha);
+    const Real t_ref = static_cast<Real>(cfg.alpha_ref_temp);
+    const Real gamma = static_cast<Real>(cfg.alpha_temp_exponent);
     const Real dt_over_rho_cp = static_cast<Real>(cfg.dt / (cfg.rho * cfg.cp));
     const bool is_dirichlet = (cfg.boundary_type == BoundaryType::Dirichlet);
+    const bool temp_dep = cfg.temp_dependent_alpha;
 
     constexpr int BLOCK_X = 16;
     constexpr int BLOCK_Y = 16;
@@ -192,17 +224,41 @@ SimulationResult solve_heat_cuda_impl(const SimulationConfig& cfg,
             kern_start.record();
         }
 
-        heat_step_basic_kernel<Real><<<grid_dim, block_dim>>>(
-            d_curr.data(),
-            d_next.data(),
-            has_heat_source ? d_q.data() : nullptr,
-            nx,
-            ny,
-            rx,
-            ry,
-            dt_over_rho_cp,
-            is_dirichlet,
-            has_heat_source);
+        if (!temp_dep) {
+            heat_step_basic_kernel<Real, false><<<grid_dim, block_dim>>>(
+                d_curr.data(),
+                d_next.data(),
+                has_heat_source ? d_q.data() : nullptr,
+                nx,
+                ny,
+                rx,
+                ry,
+                dt_over_dx2,
+                dt_over_dy2,
+                alpha_ref,
+                t_ref,
+                gamma,
+                dt_over_rho_cp,
+                is_dirichlet,
+                has_heat_source);
+        } else {
+            heat_step_basic_kernel<Real, true><<<grid_dim, block_dim>>>(
+                d_curr.data(),
+                d_next.data(),
+                has_heat_source ? d_q.data() : nullptr,
+                nx,
+                ny,
+                rx,
+                ry,
+                dt_over_dx2,
+                dt_over_dy2,
+                alpha_ref,
+                t_ref,
+                gamma,
+                dt_over_rho_cp,
+                is_dirichlet,
+                has_heat_source);
+        }
         CUDA_CHECK_LAST_ERROR();
 
         if (need_mid_transfers) {

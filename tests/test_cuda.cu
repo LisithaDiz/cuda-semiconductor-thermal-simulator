@@ -212,6 +212,76 @@ void test_block_sizes_and_fp32() {
           "diff_fp32=" + std::to_string(diff_fp32) + " diff_shared_fp32=" + std::to_string(diff_sfp32));
 }
 
+void test_temp_dependent_silicon_cuda() {
+    // 1. CPU vs CUDA vs Shared FP64 agreement on Dirichlet & Neumann + non-multiple grids
+    const std::vector<std::pair<int, int>> sizes = {{17, 23}, {65, 80}};
+    double worst_diff = 0.0;
+    for (const auto& [nx, ny] : sizes) {
+        for (auto bc : {thermal::BoundaryType::Dirichlet, thermal::BoundaryType::Neumann}) {
+            auto cfg = make_cfg(nx, ny, 150);
+            cfg.boundary_type = bc;
+            cfg.hotspot_temp = 500.0;
+            cfg.heat_source = 1.5e9;
+            cfg.temp_dependent_alpha = true;
+            cfg.alpha_ref_temp = 300.0;
+            cfg.alpha_temp_exponent = 1.3;
+
+            const auto r_cpu = thermal::solve_heat_cpu(cfg);
+            const auto r_cuda = thermal::solve_heat_cuda(cfg);
+            const auto r_shared = thermal::solve_heat_cuda_shared(cfg);
+
+            worst_diff = std::max(worst_diff, max_abs_diff(r_cuda.temperature, r_cpu.temperature));
+            worst_diff = std::max(worst_diff, max_abs_diff(r_shared.temperature, r_cpu.temperature));
+        }
+    }
+    check(worst_diff < 1e-10,
+          "Nonlinear alpha(T) (CUDA & Shared): Matches CPU FP64 across Dirichlet/Neumann & non-multiple grids",
+          "worst_diff=" + std::to_string(worst_diff));
+
+    // 2. Neumann discrete energy conservation on GPU with alpha(T)
+    {
+        auto cfg = make_cfg(64, 64, 300);
+        cfg.boundary_type = thermal::BoundaryType::Neumann;
+        cfg.hotspot_temp = 500.0;
+        cfg.heat_source = 0.0;
+        cfg.temp_dependent_alpha = true;
+        cfg.alpha_ref_temp = 300.0;
+        cfg.alpha_temp_exponent = 1.3;
+
+        std::vector<double> t0, q0;
+        thermal::initialize_fields(cfg, t0, q0);
+        const double sum0 = std::accumulate(t0.begin(), t0.end(), 0.0);
+
+        const auto r_cuda = thermal::solve_heat_cuda(cfg);
+        const auto r_shared = thermal::solve_heat_cuda_shared(cfg);
+        const double sum_c = std::accumulate(r_cuda.temperature.begin(), r_cuda.temperature.end(), 0.0);
+        const double sum_s = std::accumulate(r_shared.temperature.begin(), r_shared.temperature.end(), 0.0);
+        const double rel_c = std::abs(sum_c - sum0) / sum0;
+        const double rel_s = std::abs(sum_s - sum0) / sum0;
+
+        check(rel_c < 1e-12 && rel_s < 1e-12,
+              "Nonlinear alpha(T) (CUDA & Shared): Conserves Neumann discrete thermal energy",
+              "rel_cuda=" + std::to_string(rel_c) + " rel_shared=" + std::to_string(rel_s));
+    }
+
+    // 3. FP32 nonlinear sanity check
+    {
+        auto cfg = make_cfg(64, 64, 150);
+        cfg.hotspot_temp = 500.0;
+        cfg.temp_dependent_alpha = true;
+        cfg.alpha_ref_temp = 300.0;
+        cfg.alpha_temp_exponent = 1.3;
+        const auto r_cpu = thermal::solve_heat_cpu(cfg);
+        const auto r_fp32 = thermal::solve_heat_cuda_fp32(cfg);
+        const auto r_sfp32 = thermal::solve_heat_cuda_shared_fp32(cfg);
+        const double d1 = max_abs_diff(r_fp32.temperature, r_cpu.temperature);
+        const double d2 = max_abs_diff(r_sfp32.temperature, r_cpu.temperature);
+        check(d1 < 5e-2 && d2 < 5e-2,
+              "Nonlinear alpha(T) (FP32): Agrees with FP64 CPU within single-precision tolerance",
+              "diff_fp32=" + std::to_string(d1) + " diff_shared_fp32=" + std::to_string(d2));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -230,6 +300,7 @@ int main() {
     test_non_multiple_and_small_grids();
     test_neumann_conservation_cuda();
     test_block_sizes_and_fp32();
+    test_temp_dependent_silicon_cuda();
 
     std::cout << "\nCUDA test suite summary: "
               << (g_failures == 0 ? "ALL PASSED" : "FAILURES DETECTED")

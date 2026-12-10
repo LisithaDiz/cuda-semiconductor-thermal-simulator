@@ -63,6 +63,29 @@ def main() -> int:
         assert diff_shared < 1e-9, f"CPU vs CUDA-shared CSV diff too large: {diff_shared}"
         print(f"[PASS] CLI CSV agreement: max|CPU-CUDA|={diff_cuda:.3e} K, max|CPU-Shared|={diff_shared:.3e} K")
 
+        # 1b. Verify nonlinear temperature-dependent silicon alpha(T) CLI agreement & sharper hotspot
+        nl_cpu_csv = os.path.join(tmp, "nl_cpu.csv")
+        nl_cuda_csv = os.path.join(tmp, "nl_cuda.csv")
+        nl_shared_csv = os.path.join(tmp, "nl_shared.csv")
+        const_hot_csv = os.path.join(tmp, "const_hot.csv")
+        nl_args = ["--nx", "80", "--ny", "80", "--steps", "250", "--hotspot-temp", "500", "--hotspot-radius", "10"]
+        run_cmd([THERMAL_SIM, "--solver", "cpu", *nl_args, "--output", const_hot_csv])
+        run_cmd([THERMAL_SIM, "--solver", "cpu", *nl_args, "--temp-dependent", "--output", nl_cpu_csv])
+        run_cmd([THERMAL_SIM, "--solver", "cuda", *nl_args, "--temp-dependent", "--output", nl_cuda_csv])
+        run_cmd([THERMAL_SIM, "--solver", "cuda-shared", *nl_args, "--temp-dependent", "--output", nl_shared_csv])
+
+        g_const_hot = load_csv_grid(const_hot_csv)
+        g_nl_cpu = load_csv_grid(nl_cpu_csv)
+        g_nl_cuda = load_csv_grid(nl_cuda_csv)
+        g_nl_shared = load_csv_grid(nl_shared_csv)
+        assert float(np.max(np.abs(g_nl_cpu - g_nl_cuda))) < 1e-9
+        assert float(np.max(np.abs(g_nl_cpu - g_nl_shared))) < 1e-9
+        assert float(np.max(g_nl_shared)) > float(np.max(g_const_hot)) + 5.0
+        print(
+            f"[PASS] Nonlinear alpha(T) CLI agreement & sharper hotspot: "
+            f"const_max={np.max(g_const_hot):.2f} K vs alpha(T)_max={np.max(g_nl_shared):.2f} K"
+        )
+
         # 2. Verify CLI stability rejection & invalid input rejection
         bad_dt = run_cmd([THERMAL_SIM, "--solver", "cpu", "--nx", "32", "--ny", "32", "--dt", "1.0"], expect_ok=False)
         assert "stability" in bad_dt.stderr.lower(), f"Expected stability error, got: {bad_dt.stderr}"
