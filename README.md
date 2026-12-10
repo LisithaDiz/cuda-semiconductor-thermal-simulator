@@ -118,6 +118,10 @@ Generate a 300 DPI temperature heatmap, multi-snapshot evolution grid, animated 
   --stats-output results/temperature_stats.png
 ```
 
+| Final Temperature Heatmap (256x256, 1000 steps) | Heat Diffusion Over Time |
+|---|---|
+| ![Temperature Heatmap](docs/images/temperature_heatmap.png) | ![Temperature Diffusion Animation](docs/images/temperature_diffusion.gif) |
+
 ---
 
 ## 8. Benchmarking
@@ -139,6 +143,10 @@ Run the automated benchmark across `128x128`, `256x256`, `512x512`, and `1024x10
 | `1024x1024` | 1490.901 | 220.593 | 203.343 | **7.33x** (`cuda-shared`) | **6.83x** | `2.27e-13 K` |
 
 In the separate FP32 extension (`cuda-fp32`), `1024x1024` reaches **60.857 ms** (`24.50x` vs. FP64 CPU, `17.23 GCells/s`, max error `3.19e-03 K`) because the GTX 1650 has 32x higher FP32 hardware throughput than FP64. Full details and analysis are in [docs/PERFORMANCE_ANALYSIS.md](docs/PERFORMANCE_ANALYSIS.md).
+
+| FP64 GPU Speedup vs. CPU | FP64 Reference vs. FP32 Extension |
+|---|---|
+| ![Benchmark Speedup](docs/images/benchmark_speedup.png) | ![FP64 vs FP32 Comparison](docs/images/benchmark_fp64_vs_fp32.png) |
 
 ---
 
