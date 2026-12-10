@@ -1,0 +1,28 @@
+# Build directories and compiled binaries
+build/
+*.o
+*.a
+*.so
+*.out
+
+# Python virtual environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated simulation outputs and plots (keep results/ directory)
+results/*.csv
+# results/*.png
+results/*.gif
+results/snapshots/
+!results/.gitkeep
+
+# IDE and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+docs/docnn/
